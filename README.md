@@ -56,6 +56,37 @@ asm web-import /private/ChatGPTExport-WORKSPACE-FINGERPRINT \
 
 See [Architecture](docs/ARCHITECTURE.md), [web contract](docs/WEB_CONTRACT.md), [privacy model](docs/PRIVACY.md), and [troubleshooting](docs/TROUBLESHOOTING.md) for the operational details.
 
+## Import an existing conversation export
+
+On a Node.js 22 host, run the offline importer on a ChatGPT conversation JSON
+file or a ZIP containing `conversations.json` or numbered conversation JSON
+members. From a prepared source checkout, use a fresh output directory under
+an existing private parent outside the checkout.
+
+```sh
+npm run import:offline -- --file /private/export.zip --output /private/verified-export
+npm run verify:offline -- /private/verified-export --source-sha256 SOURCE_SHA256
+```
+
+Supply the original file's SHA-256 from your acquisition receipt. When an
+authorized Drive client has already verified a resumed download, give the
+importer that local file. Direct reads also support `--drive-id FILE_ID` via
+`google-drive-files`, or `--github-repo OWNER/REPO --github-path PATH` via
+`gh`. Use `--github-ref` to pin the GitHub input. These adapters reuse the
+local client authorization. The import itself requires no ChatGPT session.
+
+The verifier replays the retained original file and checks raw records,
+derived views, and index membership from disk. The receipt covers records
+in the supplied file. Provider-wide completeness stays unknown and
+attachments stay outside this import. Conversation records have a 64 MiB
+default limit. Use `--max-bytes` and `--max-record-bytes` to bound work
+for the target machine.
+
+`npm run package` builds a separate `ChatGPTExporter-*-offline.zip`. Extract
+it to a trusted code directory and run the two corresponding
+`scripts/*.mjs` entry points with Node.js 22. No npm packages are needed
+alongside the private archive.
+
 ## Development
 
 ```sh

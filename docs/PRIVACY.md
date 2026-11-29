@@ -1,6 +1,6 @@
 # Privacy and security model
 
-ChatGPTExporter is designed for private local archives. It has no server component, telemetry, analytics, remote logging, update beacon, or cloud storage integration. Provider requests go from your signed-in ChatGPT page to ChatGPT; archive writes go from the extension dashboard to the directory you explicitly grant.
+ChatGPTExporter is designed for private local archives. It has no server component, telemetry, analytics, remote logging, or update beacon. The browser extension makes provider requests from your signed-in ChatGPT page and writes to the directory you explicitly grant. The separate offline importer accepts a supplied local file or retrieves an existing file through your locally authorized Drive or GitHub client. It writes its private output locally.
 
 ## Data that must remain private
 
