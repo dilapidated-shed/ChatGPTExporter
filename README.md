@@ -83,9 +83,45 @@ default limit. Use `--max-bytes` and `--max-record-bytes` to bound work
 for the target machine.
 
 `npm run package` builds a separate `ChatGPTExporter-*-offline.zip`. Extract
-it to a trusted code directory and run the two corresponding
-`scripts/*.mjs` entry points with Node.js 22. No npm packages are needed
-alongside the private archive.
+it to a trusted code directory and run the corresponding `scripts/*.mjs`
+entry points with Node.js 22. No npm packages are needed alongside the
+private archive.
+
+## Verify a captured browser archive on a host
+
+Use an existing browser capture directory with owner-only access. On a Node.js
+22 host, run the following from a prepared checkout.
+
+```text
+npm run verify:browser -- /private/capture --index /private/new-index.jsonl --source-sha256 SOURCE_SHA256
+```
+
+The packaged equivalent is `node /trusted/exporter/scripts/verify-browser.mjs`
+with the same arguments. The command replays the browser audit locally against
+the retained inventory and raw graph evidence. It leaves all original archive
+files intact, including the browser's saved reports. An incomplete inventory
+or conversation fails verification. If the conversations verify and assets
+are partial, the receipt preserves that terminal state. The graph and version
+coverage remain unknown at provider scope. A replayed current-branch stream
+uses the `current_branch` coverage label.
+
+The success receipt goes to stdout. It identifies the browser source as
+`chatgpt-web` and includes the inventory coverage, workspace fingerprint, raw
+directory SHA-256 and regenerated index SHA-256. The optional JSONL index
+records each audited conversation's exact raw file path, digest, size,
+retrieval source, graph coverage and whether it was absent from the current
+inventory. Resolve relative paths against the original capture directory.
+The index needs a new filename under an owner-only directory outside the
+capture and code checkout.
+
+The directory digest hashes one compact JSON array
+`[relativePath, byteLength, fileSha256]` followed by LF per regular file,
+in JavaScript's default string sort order by relative path. Relative
+paths use `/` separators. The digest covers the exact saved directory
+files, including the original derived files. Record the digest at
+acquisition before transport. Supply it after restore to pin the input,
+or omit it for independent audit and an observed digest. Stop capture
+before verifying the directory and keep the receipt and index private.
 
 ## Development
 
