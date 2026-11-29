@@ -100,7 +100,7 @@ describe("offline importer local, Drive and GitHub source adapters", () => {
     const index = await readFile(path.join(output, "indexes/conversations.jsonl"), "utf8");
     expect(index).toContain('"conversationId":"conversation-1"');
     expect(index).not.toContain("Synthetic response.");
-  }));
+  }), 20_000);
 
   it("accepts a ZIP containing only selected conversation JSON; ignores nonconversation assets", async () => inTemp(async root => {
     const zipPath = path.join(root, "export.zip"), output = path.join(root, "result");

@@ -38,5 +38,10 @@ await build({
   outfile: path.join(offline, "offline-core.mjs"), bundle: true,
   format: "esm", platform: "node", target: ["node22"], legalComments: "none",
 });
-for (const name of ["import-offline.mjs", "offline-stream.mjs", "verify-offline.mjs"])
+await build({
+  entryPoints: [path.join(root, "scripts/browser-archive-core.ts")],
+  outfile: path.join(offline, "browser-core.mjs"), bundle: true,
+  format: "esm", platform: "node", target: ["node22"], legalComments: "none",
+});
+for (const name of ["import-offline.mjs", "offline-stream.mjs", "verify-offline.mjs", "verify-browser.mjs"])
   await cp(path.join(root, "scripts", name), path.join(offline, name));
