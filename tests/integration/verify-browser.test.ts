@@ -83,6 +83,21 @@ describe("host browser archive replay", () => {
     });
   });
 
+  it("reports only documented inventory discovery fields", async () => {
+    await fixture(async (root, capture) => {
+      const saved = path.join(capture, "inventory.json");
+      const inventory = JSON.parse(await readFile(saved, "utf8"));
+      inventory.discovery.syntheticExtra = "private-input-marker";
+      await writeFile(saved, JSON.stringify(inventory) + "\n");
+      const output = path.join(root, "scope.jsonl");
+      const { stdout } = await execute(process.execPath, [cli, capture, "--index", output]);
+      expect(stdout).not.toContain("private-input-marker");
+      expect(JSON.parse(stdout).inventoryDiscovery).toEqual({
+        traversalComplete: true, providerSnapshot: "unverified", offsetInstability: false,
+      });
+    });
+  });
+
   it("labels incomplete asset retention separately from verified conversations", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "chatgpt-browser-partial-test-"));
     try {

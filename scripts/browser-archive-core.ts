@@ -234,7 +234,11 @@ export async function verifyBrowserArchive(directory: string, options: {
     workspaceFingerprint: report.workspaceFingerprint,
     terminalState: report.terminalState,
     inventoryCoverage: report.inventoryCoverage,
-    inventoryDiscovery: report.inventoryDiscovery,
+    inventoryDiscovery: {
+      traversalComplete: report.inventoryDiscovery.traversalComplete === true,
+      providerSnapshot: "unverified",
+      offsetInstability: report.inventoryDiscovery.offsetInstability === true,
+    },
     providerGraphCoverage: report.providerGraphCoverage,
     versionCoverage: report.versionCoverage,
   };
