@@ -4,7 +4,7 @@ import { normalizeConversation } from "./normalize";
 import { renderConversationMarkdown } from "../core/markdown";
 import { offlineConversationBasePath } from "../core/paths";
 import { prettyJson } from "../core/serialization";
-import type { InventoryConversation, JsonValue } from "../core/types";
+import type { InventoryConversation, JsonValue, NormalizedConversation } from "../core/types";
 
 const OFFLINE_NORMALIZER_VERSION = "chatgpt-web-v2";
 
@@ -61,7 +61,7 @@ export function projectOfflineConversations(value: unknown, inputSha256: string)
       memberships: [], // No fabricated main/archive/project scope.
       listingHashes: [], // There was no ChatGPT listing request.
     };
-    const normalized = {
+    const normalized: NormalizedConversation = {
       ...normalizeConversation(detail, inventory, workspaceFingerprint),
       normalizerVersion: OFFLINE_NORMALIZER_VERSION,
       coverage: { messages: "returned_provider_graph", providerGraph: "unknown", versions: "unknown" },
