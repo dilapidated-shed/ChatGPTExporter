@@ -36,6 +36,76 @@ async function fixture(run: (root: string, capture: string) => Promise<void>, re
   }
 }
 
+const transferCli = fileURLToPath(new URL("../../scripts/browser-transfer.py", import.meta.url));
+
+describe("browser ZIP transport", () => {
+  it("round-trips the complete stopped capture, including bytes outside the derived index", async () => {
+    await fixture(async (root, capture) => {
+      await mkdir(path.join(capture, "empty"));
+      await writeFile(path.join(capture, "𐀀.bin"), Buffer.from([0, 1, 255]));
+      await writeFile(path.join(capture, "\ue000.bin"), "other");
+      const before = await manifest(capture);
+      const zip = path.join(root, "capture.zip"), copy = path.join(root, "copy.zip");
+      const result = JSON.parse((await execute("python3", [transferCli, "pack", capture, zip])).stdout);
+      const again = JSON.parse((await execute("python3", [transferCli, "pack", capture, copy])).stdout);
+      expect(result).toEqual(again);
+      expect(result.zipSha256).toBe(sha256(await readFile(zip)));
+      const target = path.join(root, "restore");
+      const args = [transferCli, "unpack", copy, target, "--source-sha256", result.sourceSha256,
+        "--zip-sha256", result.zipSha256];
+      await expect(execute("python3", [...args.slice(0, -1), "0".repeat(64)])).rejects.toThrow();
+      const wrongSource = [...args]; wrongSource[5] = "0".repeat(64);
+      await expect(execute("python3", wrongSource)).rejects.toThrow();
+      await expect(stat(target)).rejects.toThrow();
+      const alteredZip = path.join(root, "damaged.zip");
+      const damaged = await readFile(copy); damaged[40] = damaged[40]! ^ 1;
+      await writeFile(alteredZip, damaged);
+      const damagedArgs = [...args]; damagedArgs[2] = alteredZip;
+      await expect(execute("python3", damagedArgs)).rejects.toThrow();
+      await expect(stat(target)).rejects.toThrow();
+      await mkdir(target);
+      await expect(execute("python3", args)).rejects.toThrow();
+      expect(await readdir(target)).toEqual([]);
+      await rm(target, { recursive: true });
+      await rm(capture, { recursive: true });
+      const restored = JSON.parse((await execute("python3", args)).stdout).capture;
+      expect(await manifest(restored)).toEqual(before);
+      expect((await stat(path.join(restored, "empty"))).isDirectory()).toBe(true);
+      expect((await stat(path.join(restored, "𐀀.bin"))).mode & 0o777).toBe(0o600);
+      await expect(execute("python3", args)).rejects.toThrow();
+      expect(await manifest(restored)).toEqual(before);
+    }, "current", true);
+  }, 20000);
+
+  it("rejects duplicate paths, path traversal and symbolic links in transport ZIPs", async () => {
+    await fixture(async (root) => {
+      const createFixture = [
+        "import stat,sys,zipfile", "z=zipfile.ZipFile(sys.argv[1],'w')",
+        "entry=zipfile.ZipInfo(sys.argv[2])", "entry.external_attr=int(sys.argv[3])<<16",
+        "z.writestr(entry,b'data')", "if sys.argv[4]=='duplicate': z.writestr(entry,b'again')",
+        "z.close()",
+      ].join("\n");
+      for (const [i, [name, mode, scenario]] of [
+        ["../escaped", 0o100600, "path"], ["file", 0o100600, "duplicate"],
+        ["linked", 0o120777, "link"],
+      ].entries()) {
+        const archive = path.join(root, `invalid-${i}.zip`);
+        await execute("python3", ["-c", createFixture, archive, String(name), String(mode), String(scenario)]);
+        const target = path.join(root, `stage-${i}`);
+        await mkdir(target);
+        // Exercise the member reader directly so the final source digest cannot mask an extraction bug.
+        const extraction = [
+          "import pathlib,runpy,sys", "transfer=runpy.run_path(sys.argv[1])",
+          "with open(sys.argv[2],'rb') as stream: transfer['extract_zip'](stream,pathlib.Path(sys.argv[3]))",
+        ].join("\n");
+        await expect(execute("python3", ["-c", extraction, transferCli, archive, target]))
+          .rejects.toThrow(/Unsafe member name|Duplicate or unsupported ZIP entry|Unsupported ZIP member type/);
+        await expect(stat(path.join(root, "escaped"))).rejects.toThrow();
+      }
+    });
+  });
+});
+
 describe("host browser archive replay", () => {
   it.each([["batch", "returned_provider_graph", false], ["current", "current_branch", true]] as const)(
     "replays %s evidence without modifying the captured directory", async (retrieval, messages, retained) => {

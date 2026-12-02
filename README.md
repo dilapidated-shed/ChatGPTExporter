@@ -123,6 +123,28 @@ acquisition before transport. Supply it after restore to pin the input,
 or omit it for independent audit and an observed digest. Stop capture
 before verifying the directory and keep the receipt and index private.
 
+### Transfer a stopped browser capture through Drive
+
+On a Linux host with Python 3.9+ and Node 22, the offline package can turn a
+verified browser directory into a reproducible, uncompressed ZIP. ZIP64 supports
+large individual files. Put the new ZIP in the private inbox used by the Drive
+archive writer. Keep the emitted ZIP and directory SHA-256 values in a private
+acquisition receipt, separate from the remote bytes.
+
+```text
+python3 /trusted/exporter/scripts/browser-transfer.py pack /private/capture /private/inbox/capture.zip
+```
+
+After the Drive client restores that ZIP into a new local file, verify both
+identities and reconstruct the browser directory. Supply a new output name
+under an owner-only parent. The verified directory is `/private/recovered/capture`;
+use it as the browser source in Takeout-SVM. This command accepts ZIPs written
+by the pack operation. Official provider export ZIPs go to the offline importer.
+
+```text
+python3 /trusted/exporter/scripts/browser-transfer.py unpack /private/restored.zip /private/recovered --zip-sha256 ZIP_SHA256 --source-sha256 DIRECTORY_SHA256
+```
+
 ## Development
 
 ```sh
