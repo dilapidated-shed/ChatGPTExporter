@@ -43,5 +43,5 @@ await build({
   outfile: path.join(offline, "browser-core.mjs"), bundle: true,
   format: "esm", platform: "node", target: ["node22"], legalComments: "none",
 });
-for (const name of ["import-offline.mjs", "offline-stream.mjs", "verify-offline.mjs", "verify-browser.mjs"])
+for (const name of ["import-offline.mjs", "offline-stream.mjs", "verify-offline.mjs", "verify-browser.mjs", "browser-transfer.py"])
   await cp(path.join(root, "scripts", name), path.join(offline, name));
