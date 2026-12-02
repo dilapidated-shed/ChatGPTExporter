@@ -16,12 +16,41 @@ This is an independent community project and is not affiliated with or endorsed 
 - Memories, custom instructions, settings, beta-feature settings, and sanitized workspace/session metadata as auxiliary account artifacts.
 - Previous local conversations that disappear from a later remote inventory, marked absent rather than deleted.
 
+## Inspect and copy files already on your phone
+
+Open the built **ChatGPT-local-export.html** in a browser. Choose a folder, individual
+files, or text you copied from a chat. You can search the selected paths, preview a
+file, and save a local ZIP. This page runs offline and needs no account, app install,
+or emailed export. The desktop extension below handles signed-in history capture.
+
+The ZIP has a `layout.tsv` and a `payload/` directory. Each inventory row records
+the source path components, the corresponding ZIP member and its size in bytes.
+Original files are copied byte for byte. The manifest preserves the source spelling
+when case collisions or unsafe names need a substitute in the ZIP.
+
+| Source | What the picker establishes |
+| --- | --- |
+| Directory handle | Selected root name, returned subdirectories (including empty ones) and files |
+| Folder as file list | Selected file paths and their parent names. Empty directories are unknown |
+| Individual files | Selected filenames and bytes. Parent directories are unknown |
+| Copied chat text | UTF-8 rendition of the pasted text with an assigned filename. Source path and speaker are unknown |
+
+An unreadable entry stops the folder capture. Browser visibility is limited to the
+selection; it does not establish the layout of ChatGPT's private Android storage.
+A saved link stays text. The page never follows it. ZIPs are bounded to 10,000 source
+entries and classic ZIP size limits. The download-only fallback holds up to 64 MiB;
+a supported save-file picker streams larger selections directly to disk.
+
+On a build host, `npm ci` and `npm run build` produce
+`dist/portable/ChatGPT-local-export.html`. Copy that single file to the phone.
+The browser acceptance workflow also attaches it with the desktop extension ZIP.
+
 ## Install from source
 
 Requirements are Node.js 20+ and a Chromium browser that supports Manifest V3 and the File System Access API.
 
 ```sh
-git clone https://github.com/siraht/ChatGPTExporter.git
+git clone https://github.com/dilapidated-shed/ChatGPTExporter.git
 cd ChatGPTExporter
 npm ci
 npm run check
