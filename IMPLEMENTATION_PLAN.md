@@ -6,6 +6,23 @@ Goal: export and independently verify every conversation exposed by all accessib
 
 The completed GrokExporter plan and acceptance record are retained below as the implementation baseline. The authoritative unfinished checklist begins at **ChatGPTExporter expansion program**; agents must not redo checked Grok milestones or refactor Grok before the standalone ChatGPT acceptance gate passes.
 
+## Week of November 30, 2026 — C67 owner export priority
+
+1. Make the folder already reachable on the phone inspectable. Preserve file bytes,
+   map original names to archive members, and distinguish observed folders from the
+   parents implied by a file list. The portable page and its synthetic tests cover
+   this first step.
+2. On the physical C67, open the page offline, select a known folder and one actual
+   ChatGPT-related file already present, and reopen the resulting ZIP. Compare the
+   nested path and file bytes. Record only access mode and pass/fail in this repo.
+   Keep filenames, folder maps and chat contents on the device. Record a refused
+   picker or inaccessible directory as such.
+3. Qualify the existing signed-in native capture on the C67, including its actual
+   ABI, sign-in, a known conversation and copying the resulting archive to a chosen
+   folder. Match one exported message and its branch to the on-screen conversation.
+   Track the physical run in the [existing C67 work item](https://github.com/isomorphisms/flexible-pipes/issues/150).
+   File selections and copied snippets cover only the material supplied.
+
 ## Outcome and success criteria
 
 GrokExporter will be a public Chromium extension that runs against a user's already-authenticated `grok.com` tab. It will inventory the complete server-side conversation list, capture each conversation's underlying response graph and available metadata, preserve the original payloads, render deterministic portable forms, download referenced assets when possible, and write the result directly into a user-selected directory. Interrupted exports will resume without refetching unchanged conversations.

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SCRIPT_HASH__'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ChatGPT local export</title>
+<style>
+:root { color-scheme:dark; font: 17px/1.5 Inter,Roboto,system-ui,sans-serif; background:#16191b; color:#f0f2ef; }
+* { box-sizing:border-box }
+body { margin:0 auto; padding:clamp(1rem,5vw,3rem); max-width:49rem; }
+h1,h2,p { margin:0 0 .75rem } h1 { font-size:clamp(1.8rem,5vw,2.5rem); letter-spacing:-.03em }
+h2 { font-size:1.15rem } section,details { margin:1.25rem 0; }
+hr { border:0; border-top:1px solid #474c4e; margin:1.4rem 0 }
+button, input,select,textarea,.picker { font:inherit; color:inherit }
+button,.picker { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; padding:.55rem .95rem; min-height:44px; border:1px solid #637170; border-radius:.45rem; background:#282e30 }
+button:hover,.picker:hover { background:#353d3e } button:disabled { opacity:.5; cursor:default }
+button:focus-visible,summary:focus-visible,.picker:focus-within,input:focus-visible,select:focus-visible,textarea:focus-visible { outline:2px solid #9fdac5; outline-offset:2px }
+.row { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem }
+#save { background:#bae5cf; color:#17221e; border-color:#bae5cf; font-weight:650 }
+.hint,#summary { color:#c1c9c6 } .picker { position:relative } .picker input { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer }
+section label:not(.picker) { display:block; margin:.45rem 0 .25rem }
+input[type=search],select,textarea,pre { width:100%; background:#202527; border:1px solid #56605f; border-radius:.4rem; padding:.55rem }
+select,pre { font-family:ui-monospace,monospace; font-size:.88rem } select { margin:.3rem 0; min-height:3rem }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:19rem; overflow:auto; margin:.4rem 0 0 }
+summary { cursor:pointer } textarea { min-height:5rem; margin:.6rem 0 .25rem } #status { min-height:1.5em; overflow-wrap:anywhere }
+[hidden] { display:none !important }
+</style>
+</head>
+<body>
+<main>
+<h1>ChatGPT local export</h1>
+<p class="hint">Open a folder or files already on this device. Inspect their contents and save a ZIP with the original bytes and a map of the names your picker supplied. Everything runs offline.</p>
+<div class="row" aria-label="Select a source">
+  <button id="open-folder" type="button" hidden>Choose folder</button>
+  <label class="picker" id="folder-label"><span id="folder-caption">Choose folder</span><input type="file" id="folder-input" webkitdirectory multiple aria-label="Choose folder as file list"></label>
+  <label class="picker">Choose files<input type="file" id="files-input" multiple aria-label="Choose files"></label>
+</div>
+<details><summary>Use copied chat text</summary>
+  <label for="paste">Paste the text you copied from ChatGPT.</label>
+  <textarea id="paste" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+  <button type="button" id="use-paste">Use this text</button>
+</details>
+<section id="selection" hidden>
+  <hr>
+  <h2>Selected contents</h2>
+  <p id="summary"></p>
+  <label for="filter">Find a path</label><input id="filter" type="search" autocomplete="off">
+  <label for="items">Paths in this selection</label><select id="items" size="5"></select>
+  <div id="pages" class="row" hidden><button id="prev" type="button">Previous</button><span id="range"></span><button id="next" type="button">Next</button></div>
+  <pre id="preview" aria-label="File preview"></pre>
+</section>
+<div class="row"><button type="button" id="save" disabled>Save ZIP</button></div>
+<p id="status" role="status" aria-live="polite"></p>
+<noscript>Open the downloaded HTML in a browser with JavaScript enabled to select files.</noscript>
+</main>
+<script>__BUNDLED_SCRIPT__</script>
+</body>
+</html>
