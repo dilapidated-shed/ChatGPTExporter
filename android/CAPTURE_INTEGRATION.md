@@ -75,6 +75,20 @@ may create an empty file before validation. After interruption or a provider
 error, treat the destination as unverified and retry with a new file. The
 private archive remains in place.
 
+## Missing metadata and the Android round trip
+
+The single-file action retains the original graph, including unknown fields.
+The offline reader treats an absent conversation title or creation/update
+timestamp as unknown in the projection. It preserves the source bytes,
+rejects malformed metadata and validates graph structure and identity. A
+message with a missing date cannot establish membership in a time interval.
+
+The Android 14 emulator uses a synthetic conversation with omitted fields.
+The test reopens the JSON through the provider, compares it byte for byte with
+the raw object from the independently checked folder export, and imports and
+verifies the resulting file on the host. Live sign-in, Drive synchronization
+and physical device performance require separate evidence.
+
 ## Tests and evidence boundaries
 
 - `make -C native check-sha256` — known-answer vectors for portable hashing.
@@ -118,7 +132,7 @@ rebuilds these from raw listing/detail evidence and rejects changed views,
 indexes or receipts. See [archive contract](../docs/ARCHIVE_CONTRACT.md) for
 reference coverage, layout differences and the migration boundary.
 
-**Remaining implementation/qualification:** installed SAF acceptance,
+**Remaining implementation/qualification:** physical device and cloud provider acceptance,
 universal canonical/layout parity, native projects/shared/assets acquisition, live sign-in/provider
 calibration, physical tablet storage and lifecycle behavior, production
 certificate/update continuity and current-source ICK shipping qualification.
@@ -127,7 +141,7 @@ The candidate currently captures bounded main/archived graphs and their views.
 The ARM64 development candidate reuses the historical E1 development
 certificate; it is not a production signer or a declaration of tablet
 installation/update compatibility. The production package name remains
-`org.isomorphisms.chatgptexporter`, version code 4. No signing key is generated.
+`org.isomorphisms.chatgptexporter`, version code 5. No signing key is generated.
 
 Do not auto-merge, release, copy credentials, infer full provider snapshots,
 or silently change archived raw payloads.
