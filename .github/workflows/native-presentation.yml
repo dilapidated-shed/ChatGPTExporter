@@ -29,8 +29,8 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           repository: dilapidated-shed/grease
-          run-id: 41253994123
-          artifact-ids: 13062637698
+          run-id: 48889731727
+          artifact-ids: 16576945976
           merge-multiple: true
           github-token: ${{ github.token }}
           path: grease

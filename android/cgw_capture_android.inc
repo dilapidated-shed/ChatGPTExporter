@@ -2,6 +2,9 @@
  * platform_mutex. The worker never calls a WebView or WebMessagePort method. */
 #include <dirent.h>
 
+enum { CHOOSE_TREE = 71, CREATE_JSON = 72, EXPORT_JSON = 3 };
+static char pending_json_workspace[257];
+
 static int safe_workspace(const char *id)
 {
     size_t length = strlen(id);
@@ -133,6 +136,7 @@ static int remember_selection(void)
 }
 static int archive_initialize(JNIEnv *env)
 {
+    pending_json_workspace[0] = 0;
     capture_stopped = capture_paused = capture_running = request_waiting = dispatch_pending = 0;
     worker_status[0] = selected_workspace[0] = archive_root[0] = 0;
     jmethodID get = method(env, activity, "getFilesDir", "()Ljava/io/File;");
@@ -226,10 +230,37 @@ static void close_descriptor(JNIEnv *env, jobject descriptor)
     jmethodID close = method(env, descriptor, "close", "()V");
     if (close) (*env)->CallVoidMethod(env, descriptor, close);
 }
+static int export_cancelled(void)
+{
+    pthread_mutex_lock(&platform_mutex);
+    int stopped = capture_stopped;
+    pthread_mutex_unlock(&platform_mutex);
+    return stopped;
+}
+static int verify_document(JNIEnv *env, jobject uri, const unsigned char expected[32], uint64_t remaining)
+{
+    jobject reopened = document_descriptor(env, uri, "r");
+    int fd = descriptor_fd(env, reopened);
+    unsigned char bytes[16384], actual[32];
+    cgw_sha256 hash; cgw_sha256_init(&hash);
+    int ok = fd >= 0;
+    while (ok) {
+        if (export_cancelled()) { ok = 0; break; }
+        ssize_t count = read(fd, bytes, sizeof(bytes));
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) { ok = 0; break; }
+        if (!count) break;
+        if ((uint64_t)count > remaining || !cgw_sha256_update(&hash, bytes, (size_t)count)) { ok = 0; break; }
+        remaining -= (uint64_t)count;
+    }
+    if (remaining || !cgw_sha256_final(&hash, actual) || memcmp(expected, actual, 32)) ok = 0;
+    close_descriptor(env, reopened);
+    return ok && !(*env)->ExceptionCheck(env);
+}
 static int copy_document(JNIEnv *env, int input, jobject uri)
 {
     jobject output = document_descriptor(env, uri, "w"); int fd = descriptor_fd(env, output);
-    unsigned char bytes[16384], expected[32], actual[32]; cgw_sha256 hash; cgw_sha256_init(&hash);
+    unsigned char bytes[16384], expected[32]; cgw_sha256 hash; cgw_sha256_init(&hash);
     int ok = fd >= 0;
     while (ok) {
         ssize_t count = read(input, bytes, sizeof(bytes));
@@ -238,22 +269,38 @@ static int copy_document(JNIEnv *env, int input, jobject uri)
         if (!count) break;
         ok = all_bytes(fd, bytes, (size_t)count) && cgw_sha256_update(&hash, bytes, (size_t)count);
     }
+    uint64_t size = hash.bytes;
     if (!cgw_sha256_final(&hash, expected)) ok = 0;
     close_descriptor(env, output);
-    if ((*env)->ExceptionCheck(env)) return 0;
-    jobject reopened = ok ? document_descriptor(env, uri, "r") : NULL;
-    fd = descriptor_fd(env, reopened); if (fd < 0) ok = 0;
-    cgw_sha256_init(&hash);
-    while (ok) {
-        ssize_t count = read(fd, bytes, sizeof(bytes));
-        if (count < 0 && errno == EINTR) continue;
-        if (count < 0) { ok = 0; break; }
-        if (!count) break;
-        if (!cgw_sha256_update(&hash, bytes, (size_t)count)) ok = 0;
+    return ok && !(*env)->ExceptionCheck(env) && verify_document(env, uri, expected, size);
+}
+typedef struct { JNIEnv *env; jobject output; int fd; cgw_sha256 hash; } json_destination;
+static int write_json(void *context, const unsigned char *bytes, size_t length)
+{
+    json_destination *out = context;
+    if (export_cancelled()) return 0;
+    /* Do not open the destination for writing until the entire archive passes. */
+    if (!out->output) {
+        out->output = document_descriptor(out->env, export_uri, "w");
+        out->fd = descriptor_fd(out->env, out->output);
+        if (out->fd < 0 || (*out->env)->ExceptionCheck(out->env)) return 0;
     }
-    if (!cgw_sha256_final(&hash, actual) || memcmp(expected, actual, 32)) ok = 0;
-    close_descriptor(env, reopened);
-    return ok && !(*env)->ExceptionCheck(env);
+    return all_bytes(out->fd, bytes, length) && cgw_sha256_update(&out->hash, bytes, length);
+}
+static cgw_capture_result save_json(JNIEnv *env, cgw_capture_report *result)
+{
+    json_destination out = { .env = env, .fd = -1 };
+    unsigned char expected[32];
+    cgw_sha256_init(&out.hash);
+    cgw_capture_result state = cgw_capture_export_json(archive_root, selected_workspace,
+        android_bounds(), write_json, &out, result);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); state = CGW_CAPTURE_INCONCLUSIVE; }
+    if (out.output) close_descriptor(env, out.output);
+    uint64_t size = out.hash.bytes;
+    if (state != CGW_CAPTURE_COMPLETE || (*env)->ExceptionCheck(env) || export_cancelled()
+        || !cgw_sha256_final(&out.hash, expected) || !verify_document(env, export_uri, expected, size))
+        return CGW_CAPTURE_INCONCLUSIVE;
+    return CGW_CAPTURE_COMPLETE;
 }
 static int copy_directory(JNIEnv *env, int directory, jobject target, unsigned depth)
 {
@@ -300,7 +347,7 @@ static void *archive_work(void *unused)
     }
     worker_env = env; cgw_capture_report result;
     report("archive:worker_attached");
-    cgw_capture_result state = worker_action == 0
+    cgw_capture_result state = worker_action == EXPORT_JSON ? save_json(env, &result) : worker_action == 0
         ? cgw_capture_with_transport(archive_root, selected_workspace, archive_fetch, NULL, android_bounds(), &result)
         : cgw_capture_revalidate(archive_root, selected_workspace, android_bounds(), &result);
 #ifdef CGW_WEBVIEW_SYNTHETIC
@@ -314,9 +361,9 @@ static void *archive_work(void *unused)
     if (state == CGW_CAPTURE_COMPLETE && worker_action == 1) {
         jclass contract = (*env)->FindClass(env, "android/provider/DocumentsContract");
         jmethodID id = contract ? (*env)->GetStaticMethodID(env, contract, "getTreeDocumentId", "(Landroid/net/Uri;)Ljava/lang/String;") : NULL;
-        jstring document_id = id ? (*env)->CallStaticObjectMethod(env, contract, id, export_tree) : NULL;
+        jstring document_id = id ? (*env)->CallStaticObjectMethod(env, contract, id, export_uri) : NULL;
         jmethodID build_uri = contract ? (*env)->GetStaticMethodID(env, contract, "buildDocumentUriUsingTree", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;") : NULL;
-        jobject parent = build_uri && document_id ? (*env)->CallStaticObjectMethod(env, contract, build_uri, export_tree, document_id) : NULL;
+        jobject parent = build_uri && document_id ? (*env)->CallStaticObjectMethod(env, contract, build_uri, export_uri, document_id) : NULL;
         char label[80]; (void)snprintf(label, sizeof(label), "ChatGPTExport-%.12s-%lld", result.workspace_fingerprint, (long long)time(NULL));
         jobject destination = parent ? create_document(env, parent, "vnd.android.document/directory", label) : NULL;
         int root = open(archive_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -327,7 +374,15 @@ static void *archive_work(void *unused)
     if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); state = CGW_CAPTURE_INCONCLUSIVE; }
     pthread_mutex_lock(&platform_mutex);
     capture_running = 0;
-    if (!capture_stopped && state == CGW_CAPTURE_COMPLETE) {
+    if (worker_action == EXPORT_JSON) {
+        if (!capture_stopped && state == CGW_CAPTURE_COMPLETE) {
+            report("archive:json_reopened_and_verified");
+            (void)snprintf(worker_status, sizeof(worker_status), "Reopened and verified JSON for %u main/archived chats. No projects, shared chats or attachments. Cloud sync unconfirmed.", result.completed);
+        } else {
+            report("archive:json_unverified");
+            (void)snprintf(worker_status, sizeof(worker_status), "JSON unverified. The chosen file may be empty or incomplete. Private archive retained.");
+        }
+    } else if (!capture_stopped && state == CGW_CAPTURE_COMPLETE) {
         report(worker_action == 0 ? "archive:bounded_complete" : "archive:disk_verified");
         if (result.reused) report("archive:verified_restart_reuse");
         if (worker_action == 1) (void)snprintf(worker_status, sizeof(worker_status), "%s", copied ? "Archive copied; destination files reopened and byte-verified" : "Copy incomplete - destination may contain partial files; private archive retained");
@@ -363,28 +418,71 @@ static void archive_start(JNIEnv *env, int action)
     }
     if (!selected_workspace[0] || !archive_root[0]) { show_status(env, "No saved archive is selected"); return; }
     capture_stopped = capture_paused = 0; capture_running = 1; worker_action = action;
-    show_status(env, action == 0 ? "Capturing main and archived history..." : action == 1 ? "Validating before copy..." : "Validating saved disk evidence...");
+    show_status(env, action == 0 ? "Capturing main and archived history..." : action == 1 ? "Validating before copy..." :
+        action == EXPORT_JSON ? "Validating saved chats before JSON export..." : "Validating saved disk evidence...");
     if (pthread_create(&archive_worker, NULL, archive_work, NULL)) { capture_running = 0; show_status(env, "Could not start archive worker"); }
     else { worker_joinable = 1; report("archive:worker_started"); }
 }
-static void archive_choose_destination(JNIEnv *env)
+static int json_intent(JNIEnv *env, jobject intent)
 {
-    if (capture_running || !archive_root[0]) { show_status(env, "Finish an archive operation before choosing a destination"); return; }
+    jmethodID category = method(env, intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;");
+    jmethodID type = method(env, intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;");
+    jmethodID title = method(env, intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+    if (!category || !type || !title) return 0;
+    jstring openable = (*env)->NewStringUTF(env, "android.intent.category.OPENABLE");
+    if (!openable || !(*env)->CallObjectMethod(env, intent, category, openable) || (*env)->ExceptionCheck(env)) return 0;
+    jstring mime = (*env)->NewStringUTF(env, "application/json");
+    if (!mime || !(*env)->CallObjectMethod(env, intent, type, mime) || (*env)->ExceptionCheck(env)) return 0;
+    jstring key = (*env)->NewStringUTF(env, "android.intent.extra.TITLE");
+    jstring name = key ? (*env)->NewStringUTF(env, "conversations.json") : NULL;
+    return name && (*env)->CallObjectMethod(env, intent, title, key, name) && !(*env)->ExceptionCheck(env);
+}
+static void archive_choose_destination(JNIEnv *env, int json)
+{
+    if (capture_running || !archive_root[0] || !selected_workspace[0]) { show_status(env, "Finish an archive operation before choosing a destination"); return; }
+    pending_json_workspace[0] = 0;
+    if (json && account_count) {
+        jmethodID selected = method(env, workspace_view, "getSelectedItemPosition", "()I");
+        jint index = selected ? (*env)->CallIntMethod(env, workspace_view, selected) : -1;
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); index = -1; }
+        if (index < 0 || (unsigned)index >= account_count || strcmp(selected_workspace, account_ids[index])) {
+            show_status(env, "Select the workspace of the saved archive before exporting"); return;
+        }
+    }
     jclass cls = (*env)->FindClass(env, "android/content/Intent");
     jmethodID init = cls ? (*env)->GetMethodID(env, cls, "<init>", "(Ljava/lang/String;)V") : NULL;
-    jstring action = (*env)->NewStringUTF(env, "android.intent.action.OPEN_DOCUMENT_TREE");
+    jstring action = init ? (*env)->NewStringUTF(env, json ? "android.intent.action.CREATE_DOCUMENT" : "android.intent.action.OPEN_DOCUMENT_TREE") : NULL;
     jobject intent = init && action ? (*env)->NewObject(env, cls, init, action) : NULL;
     jmethodID launch = method(env, activity, "startActivityForResult", "(Landroid/content/Intent;I)V");
-    if (intent && launch) (*env)->CallVoidMethod(env, activity, launch, intent, 71);
+    if (intent && launch && (!json || json_intent(env, intent))) {
+        if (json) (void)snprintf(pending_json_workspace, sizeof(pending_json_workspace), "%s", selected_workspace);
+        (*env)->CallVoidMethod(env, activity, launch, intent, json ? CREATE_JSON : CHOOSE_TREE);
+        if (!(*env)->ExceptionCheck(env)) return;
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    pending_json_workspace[0] = 0;
+    show_status(env, "Destination picker unavailable");
 }
 static void archive_activity_result(JNIEnv *env, jint request, jint result, jobject data)
 {
-    if (request != 71 || result != -1 || !data || capture_running) return;
+    if (request != CHOOSE_TREE && request != CREATE_JSON) return;
+    if (request == CREATE_JSON) {
+        int same = pending_json_workspace[0] && !strcmp(pending_json_workspace, selected_workspace);
+        pending_json_workspace[0] = 0;
+        if (!same) { show_status(env, "Export selection expired. Choose a new destination."); return; }
+    }
+    if (result != -1 || !data || capture_running) return;
     jmethodID get = method(env, data, "getData", "()Landroid/net/Uri;");
     jobject uri = get ? (*env)->CallObjectMethod(env, data, get) : NULL;
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); uri = NULL; }
     if (!uri) { show_status(env, "No destination permission was granted"); return; }
-    if (export_tree) (*env)->DeleteGlobalRef(env, export_tree);
-    export_tree = (*env)->NewGlobalRef(env, uri); archive_start(env, 1);
+    if (export_uri) (*env)->DeleteGlobalRef(env, export_uri);
+    export_uri = (*env)->NewGlobalRef(env, uri);
+    if (!export_uri) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        show_status(env, "Destination unavailable"); return;
+    }
+    archive_start(env, request == CREATE_JSON ? EXPORT_JSON : 1);
 }
 static void archive_shutdown(JNIEnv *env)
 {

@@ -51,7 +51,11 @@ export function projectOfflineConversations(value: unknown, inputSha256: string)
     // Reuse the same fail-closed graph and identity validator as live archives.
     // The single-source validator has no network effects. Plural page evidence
     // is not silently recast as an official-export conversation.
-    const { detail } = validateConversationEvidence(raw, id, "single");
+    // Native captures can omit conversation-level metadata. Keep the raw
+    // object untouched. Missing metadata is unknown only in the projection,
+    // and present values still pass through the normal type checks.
+    const projectionInput = { title: null, create_time: null, update_time: null, ...source };
+    const { detail } = validateConversationEvidence(projectionInput, id, "single");
     const inventory: InventoryConversation = {
       logicalKey: workspaceFingerprint + "/" + id,
       conversationId: id,

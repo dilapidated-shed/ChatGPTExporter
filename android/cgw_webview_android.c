@@ -29,7 +29,7 @@ static int port_verified;
 static pthread_mutex_t platform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t platform_changed = PTHREAD_COND_INITIALIZER;
 static JavaVM *java_vm;
-static jobject workspace_view, ui_handler, ui_task, export_tree;
+static jobject workspace_view, ui_handler, ui_task, export_uri;
 static jobject capture_root;
 static pthread_t archive_worker;
 static int worker_joinable, capture_running, capture_paused, capture_stopped;
@@ -47,7 +47,7 @@ static int account_sink(void *, const unsigned char *, size_t);
 static int accept_accounts(JNIEnv *);
 static int archive_initialize(JNIEnv *);
 static void archive_start(JNIEnv *, int);
-static void archive_choose_destination(JNIEnv *);
+static void archive_choose_destination(JNIEnv *, int);
 static void archive_activity_result(JNIEnv *, jint, jint, jobject);
 static void archive_ui_run(JNIEnv *);
 static void archive_shutdown(JNIEnv *);
@@ -528,7 +528,7 @@ static jboolean create_menu(JNIEnv *env, jobject self, jobject menu)
     jobject item = (*env)->CallObjectMethod(env, menu, add, 0, 1, 0, title);
     jmethodID show = method(env, item, "setShowAsAction", "(I)V");
     if (show) (*env)->CallVoidMethod(env, item, show, 6); /* ALWAYS | WITH_TEXT */
-    const char *actions[] = { "Capture / resume", "Pause / continue", "Cancel capture", "Validate saved archive", "Copy archive to folder", "Read saved conversations" };
+    const char *actions[] = { "Capture / resume", "Pause / continue", "Cancel capture", "Validate saved archive", "Copy archive to folder", "Read saved conversations", "Save last captured workspace as JSON" };
     for (unsigned i = 0; i < sizeof(actions) / sizeof(actions[0]); ++i) {
         jstring label = (*env)->NewStringUTF(env, actions[i]);
         (*env)->CallObjectMethod(env, menu, add, 0, (jint)i + 2, (jint)i + 1, label);
@@ -557,7 +557,7 @@ static jboolean select_menu(JNIEnv *env, jobject self, jobject item)
         show_status(env, "Cancellation requested - saved evidence is retained"); return JNI_TRUE;
     }
     if (id == 5) { archive_start(env, 2); return JNI_TRUE; }
-    if (id == 6) { archive_choose_destination(env); return JNI_TRUE; }
+    if (id == 6 || id == 8) { archive_choose_destination(env, id == 8); return JNI_TRUE; }
     if (id == 7) {
         if (capture_running) show_status(env, "Finish the archive operation before reading saved content");
         else if (!cgw_reader_open(env, activity, archive_root, selected_workspace, android_bounds()))
@@ -732,7 +732,7 @@ static void on_destroy(JNIEnv *env, jobject self)
         if (capture_root) { (*env)->DeleteGlobalRef(env, capture_root); capture_root = NULL; }
         if (ui_task) { (*env)->DeleteGlobalRef(env, ui_task); ui_task = NULL; }
         if (ui_handler) { (*env)->DeleteGlobalRef(env, ui_handler); ui_handler = NULL; }
-        if (export_tree) { (*env)->DeleteGlobalRef(env, export_tree); export_tree = NULL; }
+        if (export_uri) { (*env)->DeleteGlobalRef(env, export_uri); export_uri = NULL; }
         cgw_webview_bridge_close(bridge); bridge = NULL;
         (*env)->DeleteGlobalRef(env, activity); activity = NULL;
     }
