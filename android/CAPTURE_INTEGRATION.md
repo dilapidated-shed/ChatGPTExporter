@@ -53,9 +53,35 @@ private platform libcrypto is needed for this code.
    hashes each destination file. SAF behavior still requires installed tests;
    it does not inherit success from C compilation.
 
+## Save a private, readable file for the offline importer
+
+After a successful capture, choose **Save last captured workspace as JSON** in the
+capture menu. The Android file picker offers `conversations.json`. Choose a
+private Drive location if available, or a private local destination. Anyone
+who can access the file can read its contents, including alternate branches
+and provider fields. The app does not choose a cloud account or folder.
+
+This action revalidates the saved workspace under a shared lock before sending
+any chat bytes to the chosen provider. It rehashes the pinned raw graphs and
+streams one JSON array in conversation ID order. Only main and archived graphs
+are included. Keep the private archive for listings, receipts, Markdown and
+other evidence. Projects, shared conversations and attachment files are outside
+this capture. The offline importer can read the JSON file by file or Drive ID.
+
+The app closes and reopens the chosen document, checking its length and SHA-256.
+A successful check proves only what the provider returned at readback. Cloud
+sync and access through Drive still require separate verification. The picker
+may create an empty file before validation. After interruption or a provider
+error, treat the destination as unverified and retry with a new file. The
+private archive remains in place.
+
 ## Tests and evidence boundaries
 
 - `make -C native check-sha256` — known-answer vectors for portable hashing.
+- `make -C native check-capture` — synthetic JSON export of main and archived
+  graphs after restart, missing final byte, wrong workspace, corrupted
+  evidence, empty archive and absent sink. Installed picker and Drive tests
+  remain outstanding.
 - `make -C native check-webview-capture` — offline page-port simulation
   with full private raw object capture, repeated inventories, restart reuse,
   expiry, revoked navigation, forged messages, truncation, incompleteness,

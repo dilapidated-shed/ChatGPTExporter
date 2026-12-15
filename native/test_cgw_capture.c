@@ -259,6 +259,49 @@ static void verify_raw_oracle(const char *root)
     while ((entry = readdir(dir))) check(strstr(entry->d_name, workspace) == NULL && strstr(entry->d_name, token) == NULL, "private identifiers absent from filenames");
     closedir(dir);
 }
+typedef struct { unsigned char data[16384]; size_t used, limit; } json_output;
+static int collect_json(void *context, const unsigned char *bytes, size_t length)
+{
+    json_output *out = context;
+    if (length > out->limit - out->used) return 0;
+    memcpy(out->data + out->used, bytes, length);
+    out->used += length;
+    return 1;
+}
+static void check_json_export(const char *root)
+{
+    json_output out = {0};
+    out.limit = sizeof(out.data);
+    cgw_capture_report r;
+    check(cgw_capture_export_json(root, workspace, bounds(), collect_json, &out, &r) == CGW_CAPTURE_COMPLETE
+          && r.completed == 5 && !r.full_account_export_complete, "verified JSON export after restart");
+    const char *ids[] = { "archived-1", "archived-2", "archived-3", "conversation-1", "conversation-2" };
+    char expected[16384] = "[";
+    size_t used = 1;
+    for (unsigned i = 0; i < 5; ++i) {
+        char raw[8192];
+        detail(raw, sizeof(raw), ids[i], GOOD);
+        size_t n = strlen(raw);
+        if (used + n + 2 > sizeof(expected)) { check(0, "export oracle capacity"); return; }
+        if (i) expected[used++] = ',';
+        memcpy(expected + used, raw, n);
+        used += n;
+    }
+    expected[used++] = ']';
+    check(out.used == used && !memcmp(out.data, expected, out.used),
+          "only original main and archived graphs, preserving branches and unknown fields");
+    out.used = 0;
+    out.limit = used - 1;
+    check(cgw_capture_export_json(root, workspace, bounds(), collect_json, &out, &r) == CGW_CAPTURE_INCONCLUSIVE
+          && out.used == out.limit && !strcmp(r.reason, "export_write_failed"),
+          "missing final bracket cannot pass even when every graph was valid");
+    out.used = 0;
+    check(cgw_capture_export_json(root, "other_workspace", bounds(), collect_json, &out, &r) != CGW_CAPTURE_COMPLETE
+          && !out.used, "no bytes for the wrong workspace");
+    check(cgw_capture_export_json(root, workspace, bounds(), NULL, NULL, &r) == CGW_CAPTURE_REFUSED,
+          "no accidental validation-only success when an export sink is missing");
+}
+
 int main(int argc, char **argv)
 {
     int mutant = argc == 2 && !strcmp(argv[1], "--mutant");
@@ -279,6 +322,7 @@ int main(int argc, char **argv)
     verify_raw_oracle(root);
     report = run(root, GOOD, bounds());
     check(report.result == CGW_CAPTURE_COMPLETE && report.reused == 5 && report.requests == 10, "resume revalidates all markers and raw hashes");
+    if (!mutant) check_json_export(root);
     printf("capture_root\t%s\ninventory_sha256\t%s\nvalidation_sha256\t%s\n", root, report.inventory_sha256, report.report_sha256);
     if (!mutant) save_location(root, "capture-success");
     char private_report[512]; check(find_name(root, "validation-", private_report), "on-disk validation report exists");
@@ -292,6 +336,9 @@ int main(int argc, char **argv)
                 check(!chmod(object, 0600), "corrupt-hash fixture unlocks only its synthetic object");
                 fd = open(object, O_WRONLY); check(fd >= 0 && write(fd, "X", 1) == 1, "corrupt-hash fixture changes actual object bytes"); if (fd >= 0) close(fd);
                 check(!chmod(object, 0400), "corrupt-hash fixture restores immutable object mode");
+                json_output refused = {0}; refused.limit = sizeof(refused.data);
+                check(cgw_capture_export_json(root, workspace, bounds(), collect_json, &refused, &report) != CGW_CAPTURE_COMPLETE
+                      && !refused.used, "no output before full disk revalidation");
                 report = run(root, GOOD, bounds()); check(report.result != CGW_CAPTURE_COMPLETE, "corrupt object and invalid marker reuse refused");
 #ifdef CGW_MUTANT_INVALID_MARKER
                 killed_expected_mutant = report.result == CGW_CAPTURE_COMPLETE;
@@ -317,6 +364,11 @@ int main(int argc, char **argv)
     }
     check(new_root(root), "empty root"); report = run(root, EMPTY, bounds());
     check(report.result == CGW_CAPTURE_COMPLETE && !report.expected && !report.completed && report.requests == 4, "recognized empty main and archived histories");
+    if (!mutant) {
+        json_output empty = {0}; empty.limit = sizeof(empty.data);
+        check(cgw_capture_export_json(root, workspace, bounds(), collect_json, &empty, &report) == CGW_CAPTURE_COMPLETE
+              && empty.used == 2 && !memcmp(empty.data, "[]", 2), "empty verified archive has an empty array");
+    }
     cgw_capture_bounds small = bounds(); small.max_requests = 1;
     check(new_root(root), "request ceiling root"); report = run(root, GOOD, small); check(report.result != CGW_CAPTURE_COMPLETE, "work/request ceiling");
     if (!mutant) {
