@@ -67,9 +67,10 @@ verify-grease:
 	chmod +x "$(GREASE)"
 	ASAN_OPTIONS=detect_leaks=0 "$(GREASE)" -n qualify.grease > /dev/null
 .PHONY: check-navigation
+check-navigation: CFLAGS ?= -std=c11 -Wall -Wextra -Werror -pedantic
 check-navigation:
 	mkdir -p build
-	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic test_navigation.c -o build/test_navigation
+	$(CC) $(CFLAGS) test_navigation.c -o build/test_navigation
 	./build/test_navigation
 
 build: check-navigation verify-dex build/arm64-unsigned.apk build/fixture-unsigned.apk

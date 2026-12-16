@@ -201,7 +201,8 @@ var returned = 'false'
 for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 {
     "$adb" logcat -d -s CGW-E1:I > "$output/recover.log"
     sed -n '/navigation:open_sign_in/,$p' "$output/recover.log" > "$output/retry.log"
-    if grep -q navigation:fixture_returned "$output/retry.log" && grep -q port:ready "$output/retry.log" {
+    sed -n '/navigation:fixture_returned/,$p' "$output/retry.log" > "$output/returned.log"
+    if grep -q port:ready "$output/returned.log" {
         setvar returned = 'true'
         break
     }
