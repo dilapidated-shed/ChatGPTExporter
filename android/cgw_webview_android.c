@@ -17,6 +17,7 @@
 #include "cgw_sha256.h"
 #include "cgw_webview_bridge.h"
 #include "cgw_reader.h"
+#include "cgw_navigation.h"
 
 #define ACTIVITY "org/isomorphisms/webview/BridgeActivity"
 #define CLIENT "org/isomorphisms/webview/BridgeClient"
@@ -30,7 +31,8 @@ static pthread_mutex_t platform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t platform_changed = PTHREAD_COND_INITIALIZER;
 static JavaVM *java_vm;
 static jobject workspace_view, ui_handler, ui_task, export_uri;
-static jobject capture_root;
+static jobject capture_root, sign_in_button;
+static int blocked_main_page; /* UI thread only */
 static pthread_t archive_worker;
 static int worker_joinable, capture_running, capture_paused, capture_stopped;
 static int request_waiting, dispatch_pending, worker_action;
@@ -135,33 +137,25 @@ static void show_status(JNIEnv *env, const char *text)
     if (value) (*env)->DeleteLocalRef(env, value);
 }
 
-static int trusted_url(JNIEnv *env, jstring value)
+static cgw_destination page_destination(JNIEnv *env, jstring value)
 {
-    if (!value) return 0;
-    const char *text = (*env)->GetStringUTFChars(env, value, NULL);
-    if (!text) return 0;
-    static const char origin[] = "https://chatgpt.com";
-    size_t prefix = sizeof(origin) - 1;
-    size_t length = strlen(text);
-    int valid = length >= prefix && memcmp(text, origin, prefix) == 0 &&
-                (length == prefix || text[prefix] == '/' || text[prefix] == '?' ||
-                 text[prefix] == '#');
-    (*env)->ReleaseStringUTFChars(env, value, text);
-    return valid;
+    if (!value) return CGW_EXTERNAL_PAGE;
+    const char *url = (*env)->GetStringUTFChars(env, value, NULL);
+    cgw_destination destination = navigation_destination(url);
+    if (url) (*env)->ReleaseStringUTFChars(env, value, url);
+    return destination;
 }
 
-static int login_url(JNIEnv *env, jstring value)
+static int trusted_url(JNIEnv *env, jstring value)
 {
-    if (!value) return 0;
-    const char *text = (*env)->GetStringUTFChars(env, value, NULL);
-    if (!text) return 0;
-    static const char origin[] = "https://auth.openai.com";
-    size_t prefix = sizeof(origin) - 1;
-    size_t length = strlen(text);
-    int valid = length >= prefix && memcmp(text, origin, prefix) == 0 &&
-                (length == prefix || text[prefix] == '/' || text[prefix] == '?' || text[prefix] == '#');
-    (*env)->ReleaseStringUTFChars(env, value, text);
-    return valid;
+    return page_destination(env, value) == CGW_CHATGPT_PAGE;
+}
+
+static void offer_sign_in(JNIEnv *env, int visible)
+{
+    if (!sign_in_button) return;
+    jmethodID set = method(env, sign_in_button, "setVisibility", "(I)V");
+    if (set) (*env)->CallVoidMethod(env, sign_in_button, set, visible ? 0 : 8);
 }
 
 static int current_document(JNIEnv *env, jobject view)
@@ -213,7 +207,10 @@ static void probe(JNIEnv *env)
 {
     if (capture_running) { show_status(env, "Pause or finish capture before checking the session"); return; }
     if (!bridge || !port_verified || !current_document(env, webview)) {
-        report("probe:not_ready"); show_status(env, "Session check not ready - wait for the page to load"); return;
+        report("probe:not_ready");
+        show_status(env, "Session unavailable. Finish signing in or reopen sign-in.");
+        offer_sign_in(env, 1);
+        return;
     }
     cgw_input input = { .operation = CGW_ACCOUNTS_LIST };
     cgw_webview_command command;
@@ -340,9 +337,9 @@ static void on_message(JNIEnv *env, jobject self, jobject port, jobject message)
         if (cgw_webview_bridge_port_ready(bridge) == CGW_WEBVIEW_OK) {
             port_verified = 1;
             report("port:ready");
-            show_status(env, "Ready - tap Check session");
+            if (!blocked_main_page) show_status(env, "Ready - tap Check session");
 #ifdef CGW_WEBVIEW_SYNTHETIC
-            if (atomic_load(&fixture) != 0) probe(env);
+            if (atomic_load(&fixture) != 0 && atomic_load(&fixture) < 13) probe(env);
 #endif
         }
     } else if (port_verified) {
@@ -364,6 +361,7 @@ static void on_message(JNIEnv *env, jobject self, jobject port, jobject message)
             char status[32];
             snprintf(status, sizeof(status), "probe:http:%u", observation.http_status);
             report(status);
+            offer_sign_in(env, 1);
             show_status(env, observation.http_status == 401 || observation.http_status == 403
                                 ? "Sign in on the page, then check session"
                                 : "Session check failed - tap Check session to retry");
@@ -371,29 +369,58 @@ static void on_message(JNIEnv *env, jobject self, jobject port, jobject message)
         if (observation.complete) {
             report("probe:complete");
             int accounts_ready = accept_accounts(env);
+            if (accounts_ready) blocked_main_page = 0;
+            offer_sign_in(env, !accounts_ready);
             show_status(env, accounts_ready
               ? "Session verified - select a workspace, then Capture"
               : "Session checked; account inventory is unavailable - capture refused");
 #ifdef CGW_WEBVIEW_SYNTHETIC
-            if (accounts_ready && atomic_load(&fixture) >= 9) archive_start(env, 0);
+            if (accounts_ready && atomic_load(&fixture) >= 9 && atomic_load(&fixture) < 13) archive_start(env, 0);
 #endif
         }
     } else report("message:bootstrap_rejected");
     (*env)->ReleaseStringUTFChars(env, value, wire);
 }
 
+static void explain_blocked_page(JNIEnv *env, cgw_destination destination)
+{
+    blocked_main_page = 1;
+    report("navigation:external_or_federated_refused");
+    if (destination == CGW_PROVIDER_LOGIN) {
+        report("navigation:provider_login_blocked");
+        show_status(env, "Provider login cannot open here. Use your ChatGPT email if enabled.");
+    } else {
+        show_status(env, "Redirect blocked. Reopen ChatGPT sign-in below.");
+    }
+    offer_sign_in(env, 1);
+}
+
 static void on_started(JNIEnv *env, jobject self, jobject view, jstring url, jobject icon)
 {
     (void)self; (void)icon;
-    if (webview && (*env)->IsSameObject(env, webview, view)) {
-        revoke(env); report("navigation:revoked");
+    if (!webview || !(*env)->IsSameObject(env, webview, view)) return;
+    revoke(env);
+    report("navigation:revoked");
+    cgw_destination destination = page_destination(env, url);
+    if (!navigation_allowed(destination, 1)) {
+        jmethodID stop = method(env, view, "stopLoading", "()V");
+        if (stop) (*env)->CallVoidMethod(env, view, stop);
+        explain_blocked_page(env, destination);
+        return;
+    }
+    /* A script can request an external redirect before Android delivers
+     * onPageStarted for the original document. Keep that refusal actionable. */
+    if (blocked_main_page && destination == CGW_CHATGPT_PAGE) {
+        offer_sign_in(env, 1);
+        return;
+    }
+    blocked_main_page = 0;
+    offer_sign_in(env, destination == CGW_CHATGPT_PAGE);
+    if (destination == CGW_FIRST_PARTY_LOGIN) {
+        report("navigation:first_party_login");
+        show_status(env, "Sign in with OpenAI. Check session when you return to ChatGPT.");
+    } else {
         show_status(env, "Page loading - session check not ready");
-        if (!trusted_url(env, url) && !login_url(env, url)) {
-            jmethodID stop = method(env, view, "stopLoading", "()V");
-            if (stop) (*env)->CallVoidMethod(env, view, stop);
-            report("navigation:external_or_federated_refused");
-            show_status(env, "External or federated sign-in refused");
-        }
     }
 }
 
@@ -405,19 +432,24 @@ static void on_committed(JNIEnv *env, jobject self, jobject view, jstring url)
 
 static jboolean override_url(JNIEnv *env, jobject self, jobject view, jobject request)
 {
-    (void)self; (void)view;
+    (void)self;
+    if (!webview || !(*env)->IsSameObject(env, webview, view)) return JNI_TRUE;
+    jmethodID is_main = method(env, request, "isForMainFrame", "()Z");
+    if (!is_main) return JNI_TRUE;
+    jboolean main_frame = (*env)->CallBooleanMethod(env, request, is_main);
+    if ((*env)->ExceptionCheck(env)) return JNI_TRUE;
     jmethodID get = method(env, request, "getUrl", "()Landroid/net/Uri;");
     jobject uri = get ? (*env)->CallObjectMethod(env, request, get) : NULL;
     jmethodID to_string = method(env, uri, "toString", "()Ljava/lang/String;");
     jstring url = to_string ? (*env)->CallObjectMethod(env, uri, to_string) : NULL;
-    /* E1 supports first-party navigation. Federated providers are explicitly
-     * refused until their sign-in path has its own qualification. */
-    if (!trusted_url(env, url) && !login_url(env, url)) {
-        report("navigation:external_or_federated_refused");
-        show_status(env, "External or federated sign-in refused");
-        return JNI_TRUE;
+    cgw_destination destination = page_destination(env, url);
+    if (navigation_allowed(destination, main_frame)) {
+        if (main_frame) blocked_main_page = 0;
+        return JNI_FALSE;
     }
-    return JNI_FALSE;
+    /* A child navigation must never replace the main page's sign-in status. */
+    if (main_frame) explain_blocked_page(env, destination);
+    return JNI_TRUE;
 }
 
 static void ssl_error(JNIEnv *env, jobject self, jobject view, jobject handler, jobject error)
@@ -473,6 +505,32 @@ static jobject intercept(JNIEnv *env, jobject self, jobject view, jobject reques
             "<!doctype html><title>Synthetic interrupted capture</title><script>"
             "const originalFetch=fetch;window.fetch=(path,opts)=>path.startsWith('/backend-api/conversation/')?"
             "new Promise(resolve=>setTimeout(()=>resolve(originalFetch(path,opts)),10000)):originalFetch(path,opts);</script>";
+        if (mode == 13) body =
+            "<!doctype html><title>Blocked provider</title><script>"
+            "location.replace('https://accounts.google.com/synthetic');</script>";
+        if (mode == 14) body =
+            "<!doctype html><title>External provider after load</title><script>"
+            "addEventListener('message',e=>{if(e.ports.length===1)setTimeout(()=>"
+            "location.href='https://accounts.google.com/synthetic',500)});</script>";
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, CGW_SIGN_IN_PAGE)) {
+        mime = "text/html";
+        body = "<!doctype html><title>Reopen sign-in</title><script>"
+               "addEventListener('load',()=>setTimeout(()=>"
+               "location.href='https://setup.auth.openai.com/synthetic',250));</script>";
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, "https://setup.auth.openai.com/synthetic")) {
+        mime = "text/html";
+        body = "<!doctype html><title>First-party login</title>"
+               "<script>addEventListener('message',e=>{"
+               "if(e.origin==='https://challenges.cloudflare.com' && e.data==='loaded')"
+               "location.replace('https://chatgpt.com/synthetic-return')});</script>"
+               "<iframe src='https://challenges.cloudflare.com/synthetic'></iframe>";
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, "https://challenges.cloudflare.com/synthetic")) {
+        mime = "text/html";
+        body = "<!doctype html><script>parent.postMessage('loaded','https://setup.auth.openai.com')</script>";
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, "https://chatgpt.com/synthetic-return")) {
+        report("navigation:fixture_returned");
+        mime = "text/html";
+        body = "<!doctype html><title>Returned to ChatGPT</title>";
     } else if (url && strcmp(url, "https://chatgpt.com/api/auth/session") == 0) {
         body = mode == 1 ? "{}" : "{\"accessToken\":\"e1-synthetic-token\"}";
     } else if (url && strstr(url, "https://chatgpt.com/backend-api/") == url) {
@@ -518,6 +576,29 @@ static jobject intercept(JNIEnv *env, jobject self, jobject view, jobject reques
 #endif
 }
 
+/* Never reuse an intercepted URL, forward a provider request or discard an
+ * existing capture. Only an explicit tap loads the fixed first-party page. */
+static void open_sign_in(JNIEnv *env)
+{
+    if (!webview || cgw_reader_active()) return;
+    pthread_mutex_lock(&platform_mutex);
+    if (capture_running) {
+        pthread_mutex_unlock(&platform_mutex);
+        show_status(env, "Finish the archive operation before signing in");
+        return;
+    }
+    blocked_main_page = 0;
+    revoke(env);
+    pthread_mutex_unlock(&platform_mutex);
+    jmethodID load = method(env, webview, "loadUrl", "(Ljava/lang/String;)V");
+    jstring target = load ? (*env)->NewStringUTF(env, CGW_SIGN_IN_PAGE) : NULL;
+    if (target) {
+        report("navigation:open_sign_in");
+        (*env)->CallVoidMethod(env, webview, load, target);
+        (*env)->DeleteLocalRef(env, target);
+    }
+}
+
 static jboolean create_menu(JNIEnv *env, jobject self, jobject menu)
 {
     (void)self;
@@ -528,6 +609,8 @@ static jboolean create_menu(JNIEnv *env, jobject self, jobject menu)
     jobject item = (*env)->CallObjectMethod(env, menu, add, 0, 1, 0, title);
     jmethodID show = method(env, item, "setShowAsAction", "(I)V");
     if (show) (*env)->CallVoidMethod(env, item, show, 6); /* ALWAYS | WITH_TEXT */
+    jstring sign_in = (*env)->NewStringUTF(env, "Open ChatGPT sign-in");
+    if (sign_in) (*env)->CallObjectMethod(env, menu, add, 0, 9, 0, sign_in);
     const char *actions[] = { "Capture / resume", "Pause / continue", "Cancel capture", "Validate saved archive", "Copy archive to folder", "Read saved conversations", "Save last captured workspace as JSON" };
     for (unsigned i = 0; i < sizeof(actions) / sizeof(actions[0]); ++i) {
         jstring label = (*env)->NewStringUTF(env, actions[i]);
@@ -537,12 +620,8 @@ static jboolean create_menu(JNIEnv *env, jobject self, jobject menu)
     return JNI_TRUE;
 }
 
-static jboolean select_menu(JNIEnv *env, jobject self, jobject item)
+static jboolean select_menu(JNIEnv *env, jint id)
 {
-    (void)self;
-    if (cgw_reader_active()) return JNI_FALSE;
-    jmethodID get = method(env, item, "getItemId", "()I");
-    jint id = get ? (*env)->CallIntMethod(env, item, get) : 0;
     if (id == 1) { probe(env); return JNI_TRUE; }
     if (id == 2) { archive_start(env, 0); return JNI_TRUE; }
     if (id == 3) {
@@ -573,6 +652,7 @@ static void on_back(JNIEnv *env, jobject self)
     if (cgw_reader_active()) { reader_close(env); return; }
     jmethodID can = method(env, webview, "canGoBack", "()Z");
     if (can && (*env)->CallBooleanMethod(env, webview, can)) {
+        blocked_main_page = 0;
         revoke(env);
         jmethodID go = method(env, webview, "goBack", "()V");
         if (go) (*env)->CallVoidMethod(env, webview, go);
@@ -597,6 +677,17 @@ static int install_controls(JNIEnv *env, jobject view)
     jobject column = context_view(env, "android/widget/LinearLayout");
     jobject toolbar = context_view(env, "android/widget/Toolbar");
     jobject status = context_view(env, "android/widget/TextView");
+    jobject recovery = context_view(env, "android/widget/Button");
+    if (!recovery) return 0;
+    jmethodID label = method(env, recovery, "setText", "(Ljava/lang/CharSequence;)V");
+    jmethodID listen = method(env, recovery, "setOnClickListener", "(Landroid/view/View$OnClickListener;)V");
+    jstring title = (*env)->NewStringUTF(env, "Open ChatGPT sign-in");
+    if (!label || !listen || !title) return 0;
+    (*env)->CallVoidMethod(env, recovery, label, title);
+    (*env)->CallVoidMethod(env, recovery, listen, activity);
+    sign_in_button = (*env)->NewGlobalRef(env, recovery);
+    if (!sign_in_button) return 0;
+    offer_sign_in(env, 1);
     jobject selection = context_view(env, "android/widget/Spinner");
     if (!column || !toolbar || !status || !selection) return 0;
     jmethodID orientation = method(env, column, "setOrientation", "(I)V");
@@ -613,6 +704,7 @@ static int install_controls(JNIEnv *env, jobject view)
     if (!wrap || !status_wrap || !fill) return 0;
     (*env)->CallVoidMethod(env, column, add, toolbar, wrap);
     (*env)->CallVoidMethod(env, column, add, status, status_wrap);
+    (*env)->CallVoidMethod(env, column, add, recovery, wrap);
     (*env)->CallVoidMethod(env, column, add, selection, status_wrap);
     (*env)->CallVoidMethod(env, column, add, view, fill);
     (*env)->CallVoidMethod(env, activity, content, column);
@@ -636,6 +728,7 @@ static void on_create(JNIEnv *env, jobject self, jobject bundle)
     (*env)->CallNonvirtualVoidMethod(env, self, base, super, bundle);
     if ((*env)->ExceptionCheck(env)) return;
     if (activity) { report("lifecycle:duplicate_activity_refused"); return; }
+    blocked_main_page = 0;
     activity = (*env)->NewGlobalRef(env, self);
     jmethodID get_intent_action = method(env, self, "getIntent", "()Landroid/content/Intent;");
     jobject entry = get_intent_action ? (*env)->CallObjectMethod(env, self, get_intent_action) : NULL;
@@ -727,6 +820,7 @@ static void on_destroy(JNIEnv *env, jobject self)
             if (destroy) (*env)->CallVoidMethod(env, webview, destroy);
             (*env)->DeleteGlobalRef(env, webview); webview = NULL;
         }
+        if (sign_in_button) { (*env)->DeleteGlobalRef(env, sign_in_button); sign_in_button = NULL; }
         if (status_view) { (*env)->DeleteGlobalRef(env, status_view); status_view = NULL; }
         if (workspace_view) { (*env)->DeleteGlobalRef(env, workspace_view); workspace_view = NULL; }
         if (capture_root) { (*env)->DeleteGlobalRef(env, capture_root); capture_root = NULL; }
@@ -769,11 +863,24 @@ JNIEXPORT void JNICALL Java_org_isomorphisms_webview_BridgeActivity_onDestroy
 JNIEXPORT void JNICALL Java_org_isomorphisms_webview_BridgeActivity_onBackPressed
 (JNIEnv *e, jobject s) { pthread_mutex_lock(&platform_mutex); on_back(e,s); pthread_mutex_unlock(&platform_mutex); }
 JNIEXPORT void JNICALL Java_org_isomorphisms_webview_BridgeActivity_onClick
-(JNIEnv *e, jobject s, jobject v) { if (activity && (*e)->IsSameObject(e,s,activity) && cgw_reader_click(e,v) == -1) reader_close(e); }
+(JNIEnv *e, jobject s, jobject v) {
+    if (!activity || !(*e)->IsSameObject(e, s, activity)) return;
+    if (sign_in_button && (*e)->IsSameObject(e, v, sign_in_button)) open_sign_in(e);
+    else if (cgw_reader_click(e, v) == -1) reader_close(e);
+}
 JNIEXPORT jboolean JNICALL Java_org_isomorphisms_webview_BridgeActivity_onCreateOptionsMenu
 (JNIEnv *e, jobject s, jobject m) { return create_menu(e,s,m); }
 JNIEXPORT jboolean JNICALL Java_org_isomorphisms_webview_BridgeActivity_onOptionsItemSelected
-(JNIEnv *e, jobject s, jobject m) { pthread_mutex_lock(&platform_mutex); jboolean result = select_menu(e,s,m); pthread_mutex_unlock(&platform_mutex); return result; }
+(JNIEnv *e, jobject s, jobject m) {
+    if (!activity || !(*e)->IsSameObject(e, s, activity) || cgw_reader_active()) return JNI_FALSE;
+    jmethodID item_id = method(e, m, "getItemId", "()I");
+    jint id = item_id ? (*e)->CallIntMethod(e, m, item_id) : 0;
+    if (id == 9) { open_sign_in(e); return JNI_TRUE; }
+    pthread_mutex_lock(&platform_mutex);
+    jboolean result = select_menu(e, id);
+    pthread_mutex_unlock(&platform_mutex);
+    return result;
+}
 JNIEXPORT void JNICALL Java_org_isomorphisms_webview_BridgeClient_onPageStarted
 (JNIEnv *e, jobject s, jobject v, jstring u, jobject i) { pthread_mutex_lock(&platform_mutex); on_started(e,s,v,u,i); pthread_mutex_unlock(&platform_mutex); }
 JNIEXPORT void JNICALL Java_org_isomorphisms_webview_BridgeClient_onPageCommitVisible
