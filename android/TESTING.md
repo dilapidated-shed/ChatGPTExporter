@@ -14,7 +14,7 @@ challenges.cloudflare.com is permitted only as an embedded page. An embedded
 navigation failure leaves the main status and session alone. No cookies,
 redirect parameters, hostnames from intercepted URLs or page contents are logged.
 
-On a blocked top-level navigation, **Open ChatGPT sign-in** starts a new
+Before session verification, **Open ChatGPT sign-in** starts a new
 request for https://chatgpt.com/auth/login. The same action is in the menu.
 It never forwards the blocked URL. Choose email if the account supports it.
 Google, Apple and Microsoft sign-in cannot complete inside this WebView.
@@ -25,9 +25,10 @@ Capture / resume. After capture use Save last captured workspace as JSON and
 choose the private Drive destination. Verify the file separately from Drive.
 
 Run `make -C android check-navigation` for the origin and frame decisions.
-Emulator fixture 13 intercepts every network request, blocks a simulated
-provider login, taps the recovery control, loads a simulated first-party page
-with a cross-origin verification frame and returns to a synthetic workspace.
+Emulator fixtures 13 and 14 block a simulated provider login during page
+startup and after the page is ready. Both intercept every request, exercise
+the recovery button, load a simulated first-party page with a cross-origin
+verification frame and return to a synthetic workspace.
 Physical login and remote Drive synchronization require separate trials.
 
 TLS errors always cancel. File

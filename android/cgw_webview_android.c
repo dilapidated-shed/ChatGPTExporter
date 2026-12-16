@@ -339,7 +339,7 @@ static void on_message(JNIEnv *env, jobject self, jobject port, jobject message)
             report("port:ready");
             if (!blocked_main_page) show_status(env, "Ready - tap Check session");
 #ifdef CGW_WEBVIEW_SYNTHETIC
-            if (atomic_load(&fixture) != 0 && atomic_load(&fixture) != 13) probe(env);
+            if (atomic_load(&fixture) != 0 && atomic_load(&fixture) < 13) probe(env);
 #endif
         }
     } else if (port_verified) {
@@ -375,7 +375,7 @@ static void on_message(JNIEnv *env, jobject self, jobject port, jobject message)
               ? "Session verified - select a workspace, then Capture"
               : "Session checked; account inventory is unavailable - capture refused");
 #ifdef CGW_WEBVIEW_SYNTHETIC
-            if (accounts_ready && atomic_load(&fixture) >= 9 && atomic_load(&fixture) != 13) archive_start(env, 0);
+            if (accounts_ready && atomic_load(&fixture) >= 9 && atomic_load(&fixture) < 13) archive_start(env, 0);
 #endif
         }
     } else report("message:bootstrap_rejected");
@@ -408,8 +408,14 @@ static void on_started(JNIEnv *env, jobject self, jobject view, jstring url, job
         explain_blocked_page(env, destination);
         return;
     }
+    /* A script can request an external redirect before Android delivers
+     * onPageStarted for the original document. Keep that refusal actionable. */
+    if (blocked_main_page && destination == CGW_CHATGPT_PAGE) {
+        offer_sign_in(env, 1);
+        return;
+    }
     blocked_main_page = 0;
-    offer_sign_in(env, 0);
+    offer_sign_in(env, destination == CGW_CHATGPT_PAGE);
     if (destination == CGW_FIRST_PARTY_LOGIN) {
         report("navigation:first_party_login");
         show_status(env, "Sign in with OpenAI. Check session when you return to ChatGPT.");
@@ -437,7 +443,10 @@ static jboolean override_url(JNIEnv *env, jobject self, jobject view, jobject re
     jmethodID to_string = method(env, uri, "toString", "()Ljava/lang/String;");
     jstring url = to_string ? (*env)->CallObjectMethod(env, uri, to_string) : NULL;
     cgw_destination destination = page_destination(env, url);
-    if (navigation_allowed(destination, main_frame)) return JNI_FALSE;
+    if (navigation_allowed(destination, main_frame)) {
+        if (main_frame) blocked_main_page = 0;
+        return JNI_FALSE;
+    }
     /* A child navigation must never replace the main page's sign-in status. */
     if (main_frame) explain_blocked_page(env, destination);
     return JNI_TRUE;
@@ -499,21 +508,26 @@ static jobject intercept(JNIEnv *env, jobject self, jobject view, jobject reques
         if (mode == 13) body =
             "<!doctype html><title>Blocked provider</title><script>"
             "location.replace('https://accounts.google.com/synthetic');</script>";
-    } else if (mode == 13 && url && !strcmp(url, CGW_SIGN_IN_PAGE)) {
+        if (mode == 14) body =
+            "<!doctype html><title>External provider after load</title><script>"
+            "addEventListener('message',e=>{if(e.ports.length===1)setTimeout(()=>"
+            "location.href='https://accounts.google.com/synthetic',500)});</script>";
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, CGW_SIGN_IN_PAGE)) {
         mime = "text/html";
         body = "<!doctype html><title>Reopen sign-in</title><script>"
-               "location.replace('https://setup.auth.openai.com/synthetic');</script>";
-    } else if (mode == 13 && url && !strcmp(url, "https://setup.auth.openai.com/synthetic")) {
+               "addEventListener('load',()=>setTimeout(()=>"
+               "location.href='https://setup.auth.openai.com/synthetic',250));</script>";
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, "https://setup.auth.openai.com/synthetic")) {
         mime = "text/html";
         body = "<!doctype html><title>First-party login</title>"
                "<script>addEventListener('message',e=>{"
                "if(e.origin==='https://challenges.cloudflare.com' && e.data==='loaded')"
                "location.replace('https://chatgpt.com/synthetic-return')});</script>"
                "<iframe src='https://challenges.cloudflare.com/synthetic'></iframe>";
-    } else if (mode == 13 && url && !strcmp(url, "https://challenges.cloudflare.com/synthetic")) {
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, "https://challenges.cloudflare.com/synthetic")) {
         mime = "text/html";
         body = "<!doctype html><script>parent.postMessage('loaded','https://setup.auth.openai.com')</script>";
-    } else if (mode == 13 && url && !strcmp(url, "https://chatgpt.com/synthetic-return")) {
+    } else if ((mode == 13 || mode == 14) && url && !strcmp(url, "https://chatgpt.com/synthetic-return")) {
         report("navigation:fixture_returned");
         mime = "text/html";
         body = "<!doctype html><title>Returned to ChatGPT</title>";
@@ -573,6 +587,7 @@ static void open_sign_in(JNIEnv *env)
         show_status(env, "Finish the archive operation before signing in");
         return;
     }
+    blocked_main_page = 0;
     revoke(env);
     pthread_mutex_unlock(&platform_mutex);
     jmethodID load = method(env, webview, "loadUrl", "(Ljava/lang/String;)V");
@@ -637,6 +652,7 @@ static void on_back(JNIEnv *env, jobject self)
     if (cgw_reader_active()) { reader_close(env); return; }
     jmethodID can = method(env, webview, "canGoBack", "()Z");
     if (can && (*env)->CallBooleanMethod(env, webview, can)) {
+        blocked_main_page = 0;
         revoke(env);
         jmethodID go = method(env, webview, "goBack", "()V");
         if (go) (*env)->CallVoidMethod(env, webview, go);
@@ -671,7 +687,7 @@ static int install_controls(JNIEnv *env, jobject view)
     (*env)->CallVoidMethod(env, recovery, listen, activity);
     sign_in_button = (*env)->NewGlobalRef(env, recovery);
     if (!sign_in_button) return 0;
-    offer_sign_in(env, 0);
+    offer_sign_in(env, 1);
     jobject selection = context_view(env, "android/widget/Spinner");
     if (!column || !toolbar || !status || !selection) return 0;
     jmethodID orientation = method(env, column, "setOrientation", "(I)V");
