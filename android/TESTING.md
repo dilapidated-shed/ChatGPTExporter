@@ -7,9 +7,30 @@ planner exclusively chooses read-only operations. The action-bar menu exposes
 one explicit session check; no real request starts automatically.
 
 The production shell opens chatgpt.com for interactive first-party sign-in.
-First-party auth.openai.com navigation is allowed without a native port.
-Other cross-origin and federated login navigation is refused with a distinct result;
-successful provider login is not established. TLS errors always cancel. File
+Only the top-level chatgpt.com page can receive the private message port.
+The exact HTTPS hosts auth.openai.com, setup.auth.openai.com, auth0.openai.com
+and chat.openai.com can display a login page without a port. Verification at
+challenges.cloudflare.com is permitted only as an embedded page. An embedded
+navigation failure leaves the main status and session alone. No cookies,
+redirect parameters, hostnames from intercepted URLs or page contents are logged.
+
+On a blocked top-level navigation, **Open ChatGPT sign-in** starts a new
+request for https://chatgpt.com/auth/login. The same action is in the menu.
+It never forwards the blocked URL. Choose email if the account supports it.
+Google, Apple and Microsoft sign-in cannot complete inside this WebView.
+Signing into another app does not authenticate the exporter.
+
+Use Check session on returning to ChatGPT, select the workspace and choose
+Capture / resume. After capture use Save last captured workspace as JSON and
+choose the private Drive destination. Verify the file separately from Drive.
+
+Run `make -C android check-navigation` for the origin and frame decisions.
+Emulator fixture 13 intercepts every network request, blocks a simulated
+provider login, taps the recovery control, loads a simulated first-party page
+with a cross-origin verification frame and returns to a synthetic workspace.
+Physical login and remote Drive synchronization require separate trials.
+
+TLS errors always cancel. File
 and content access, mixed content, unsolicited windows and backup are disabled.
 Safe Browsing remains enabled. Session credentials stay in the page closure;
 replies remove credential fields and reflected tokens. Native logs contain

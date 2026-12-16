@@ -21,7 +21,7 @@ IDRIC_RUNTIME_LIBRARY ?= $(dir $(IDRIC))idris2_app/libidris2_support.so
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 NATIVE = $(CAPTURE_NATIVE) cgw_webview_android.c
 CAPTURE_NATIVE = ../native/cgw_web.c ../native/cgw_webview_bridge.c ../native/cgw_webview_capture.c ../native/cgw_capture.c ../native/cgw_json.c ../native/cgw_views.c ../native/cgw_object_store.c ../native/cgw_sha256.c
-CAPTURE_HEADERS = ../native/cgw_web.h ../native/cgw_webview_bridge.h ../native/cgw_webview_capture.h ../native/cgw_capture.h ../native/cgw_json.h ../native/cgw_views.h ../native/cgw_object_store.h ../native/cgw_sha256.h
+CAPTURE_HEADERS = cgw_navigation.h ../native/cgw_web.h ../native/cgw_webview_bridge.h ../native/cgw_webview_capture.h ../native/cgw_capture.h ../native/cgw_json.h ../native/cgw_views.h ../native/cgw_object_store.h ../native/cgw_sha256.h
 FLAGS = -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -pthread -Wl,--no-undefined -Wl,-z,max-page-size=16384 -I../native -I"$(PRESENTATION_REPOSITORY)" -DCGW_CAPTURE_SOURCE_IDENTITY='"$(SOURCE_COMMIT)"'
 
 .PHONY: dex
@@ -66,7 +66,13 @@ verify-grease:
 	printf '%s  %s\n' '7e31cd05b7a9d8fb2a4a9e003a7f3fcb0159138506d17f0fb28da8cbe22aa85c' '$(GREASE)' | sha256sum -c -
 	chmod +x "$(GREASE)"
 	ASAN_OPTIONS=detect_leaks=0 "$(GREASE)" -n qualify.grease > /dev/null
-build: verify-dex build/arm64-unsigned.apk build/fixture-unsigned.apk
+.PHONY: check-navigation
+check-navigation:
+	mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -Werror -pedantic test_navigation.c -o build/test_navigation
+	./build/test_navigation
+
+build: check-navigation verify-dex build/arm64-unsigned.apk build/fixture-unsigned.apk
 
 verify-dex:
 	test -n "$(DEX_SOURCE)"
@@ -99,7 +105,7 @@ build/arm64-unsigned.apk: build/charcoal.zip build/lib/arm64-v8a/libcgw_webview.
 	test -f "$(DEX_DIR)/classes2.dex"
 	test -f "$(DEX_DIR)/classes3.dex"
 	test -f "$(DEX_DIR)/classes4.dex"
-	"$(BUILD_TOOLS)/aapt2" link -I "$(ANDROID_JAR)" --manifest AndroidManifest.xml build/charcoal.zip --version-code 5 --version-name 0.4-native-reader-candidate -o build/manifest.apk
+	"$(BUILD_TOOLS)/aapt2" link -I "$(ANDROID_JAR)" --manifest AndroidManifest.xml build/charcoal.zip --version-code 6 --version-name 0.5-sign-in-recovery -o build/manifest.apk
 	cp build/manifest.apk $@
 	cp "$(DEX_DIR)"/classes*.dex build/
 	mkdir -p build/package-arm64/lib/arm64-v8a build/package-arm64/assets

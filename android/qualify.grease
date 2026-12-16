@@ -189,4 +189,32 @@ printf ']' >> "$output/expected.json"
 cmp "$output/expected.json" "$output/conversations.json"
 printf '\033[32mPASS\033[0m installed JSON document creation, readback and raw graph identity\n'
 "$adb" shell am force-stop org.isomorphisms.chatgptexporter.e1fixture
+# No provider traffic. Verify the recovery control on an actual WebView,
+# including a first-party login containing an embedded verification page.
+"$adb" logcat -c
+"$adb" shell am start -W -n org.isomorphisms.chatgptexporter.e1fixture/org.isomorphisms.webview.BridgeActivity --ei fixture 13
+tap_attribute text 'Open ChatGPT sign-in' recover-login
+grep -Fq 'Provider login cannot open here' "$output/saf-recover-login.xml"
+"$adb" logcat -d -s CGW-E1:I > "$output/blocked.log"
+grep -q navigation:provider_login_blocked "$output/blocked.log"
+var returned = 'false'
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 {
+    "$adb" logcat -d -s CGW-E1:I > "$output/recover.log"
+    sed -n '/navigation:open_sign_in/,$p' "$output/recover.log" > "$output/retry.log"
+    if grep -q navigation:fixture_returned "$output/retry.log" && grep -q port:ready "$output/retry.log" {
+        setvar returned = 'true'
+        break
+    }
+    sleep 1
+}
+test "$returned" = true
+grep -q navigation:first_party_login "$output/retry.log"
+sed -n '/navigation:first_party_login/,/navigation:fixture_returned/p' "$output/retry.log" > "$output/login.log"
+if grep -q bootstrap:port_transferred "$output/login.log" { exit 1 }
+if grep -q navigation:external_or_federated_refused "$output/retry.log" { exit 1 }
+tap_attribute text 'CHECK SESSION' check-recovered-session
+tap_attribute text 'Session verified - select a workspace, then Capture' recovered-session
+grep -q 'Interrupted fixture' "$output/saf-recovered-session.xml"
+printf '\033[32mPASS\033[0m blocked login, recovery button, login frame, session verified\n'
+"$adb" shell am force-stop org.isomorphisms.chatgptexporter.e1fixture
 sha256sum "$apk" "$output/installed.apk" > "$output/apk.sha256"
