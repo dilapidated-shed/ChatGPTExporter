@@ -114,9 +114,26 @@ printf '\033[32mPASS\033[0m installed interruption/restart and disk revalidation
 # Drive the actual document-tree picker. Only synthetic emulator storage is
 # touched. Every tap is derived from an observed accessibility node's bounds.
 proc tap_attribute(attribute, label, tag) {
-    "$adb" shell uiautomator dump /sdcard/cgw-saf.xml
-    "$adb" pull /sdcard/cgw-saf.xml "$output/saf-$tag.xml"
-    sed 's/></>\n</g' "$output/saf-$tag.xml" | grep -F "$attribute=\"$label\"" | head -1 > "$output/saf-node.txt"
+    # The previous activity may have vanished before DocumentsUI has a root.
+    # A failed dump can return success and leave an old file behind. Require
+    # a fresh, step-specific snapshot and never repeat a successful tap.
+    var seen = 'false'
+    for attempt in 1 2 3 4 5 6 7 8 {
+        var remote = "/sdcard/cgw-saf-$tag-$attempt.xml"
+        "$adb" shell rm -f "$remote"
+        if "$adb" shell uiautomator dump "$remote" {
+            if "$adb" pull "$remote" "$output/saf-$tag.xml" {
+                sed 's/></>\n</g' "$output/saf-$tag.xml" > "$output/saf-nodes.txt"
+                if grep -Fi "$attribute=\"$label\"" "$output/saf-nodes.txt" > "$output/saf-matches.txt" {
+                    head -1 "$output/saf-matches.txt" > "$output/saf-node.txt"
+                    setvar seen = 'true'
+                    break
+                }
+            }
+        }
+        sleep 1
+    }
+    if test "$seen" != true { echo "Picker node missing: $tag" >&2; return 1 }
     var left = "$(sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\].*/\1/p' "$output/saf-node.txt")"
     var top = "$(sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\].*/\2/p' "$output/saf-node.txt")"
     test -n "$left"
@@ -147,5 +164,29 @@ make -C native verifier
 native/build/cgw-verify "$exported" > "$output/saf-independent-verifier.txt"
 grep -q PASS_BOUNDED_MAIN_ARCHIVED "$output/saf-independent-verifier.txt"
 printf '\033[32mPASS\033[0m actual SAF picker, copy, destination byte revalidation, independent process reopening\n'
+
+# The interrupted fixture has exactly one detail object. Use the verified
+# folder above as an independent byte oracle for the single-file action.
+"$adb" logcat -c
+"$adb" shell input keyevent 82
+tap_attribute text 'Save last captured workspace as JSON' json-menu
+tap_attribute text SAVE json-save
+var json_saved = 'false'
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 {
+    "$adb" logcat -d -s CGW-E1:I > "$output/saf-json.log"
+    if grep -q archive:json_reopened_and_verified "$output/saf-json.log" { setvar json_saved = 'true'; break }
+    sleep 1
+}
+test "$json_saved" = true
+var saved_path = "$("$adb" shell find /sdcard/Download /sdcard/Documents -name conversations.json | tr -d '\r')"
+if test -z "$saved_path" { setvar saved_path = '/sdcard/conversations.json' }
+"$adb" pull "$saved_path" "$output/conversations.json"
+var raw_hash = "$(find "$exported" -name 'complete-*.tsv' -exec cut -f4 '{}' +)"
+test -f "$exported/objects/$raw_hash"
+printf '[' > "$output/expected.json"
+cat "$exported/objects/$raw_hash" >> "$output/expected.json"
+printf ']' >> "$output/expected.json"
+cmp "$output/expected.json" "$output/conversations.json"
+printf '\033[32mPASS\033[0m installed JSON document creation, readback and raw graph identity\n'
 "$adb" shell am force-stop org.isomorphisms.chatgptexporter.e1fixture
 sha256sum "$apk" "$output/installed.apk" > "$output/apk.sha256"

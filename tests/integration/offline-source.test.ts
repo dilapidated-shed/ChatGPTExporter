@@ -29,6 +29,34 @@ function execute(args: string[], env = process.env) {
 }
 
 describe("offline source graph projection", () => {
+  it("reads the Android document export with absent conversation metadata and preserves the raw graph", () => {
+    const graph = {
+      id: "conversation-1", current_node: "reply", future_field: { retained: true },
+      mapping: {
+        root: { id: "root", parent: null, children: ["reply"], message: null },
+        reply: { id: "reply", parent: "root", children: [], message: {
+          id: "message-1", author: { role: "assistant" },
+          content: { content_type: "text", parts: ["Synthetic Android capture"] },
+        } },
+      },
+    };
+    const original = JSON.stringify(graph);
+    const [projected] = projectOfflineConversations([graph], fingerprint);
+    expect(JSON.stringify(graph)).toBe(original);
+    expect(JSON.parse(projected!.raw)).toEqual(JSON.parse(original));
+    expect(JSON.parse(projected!.normalized)).toMatchObject({
+      title: null, createTime: null, updateTime: null, currentNodeId: "reply",
+    });
+    expect(projected!.markdown).toContain("Synthetic Android capture");
+  });
+
+  it("keeps rejecting malformed metadata and missing graph structure in offline files", () => {
+    for (const change of [{ title: false }, { create_time: "yesterday" }, { update_time: [] },
+      { current_node: undefined }, { mapping: undefined }]) {
+      expect(() => projectOfflineConversations([{ ...sample(), ...change }], fingerprint)).toThrow();
+    }
+  });
+
   it("reuses canonical graph normalization without claiming a ChatGPT session", () => {
     const record = sample();
     record.future_extension = { newField: [1, "unknown"] };

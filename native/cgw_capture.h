@@ -35,6 +35,12 @@ cgw_capture_bounds cgw_capture_default_bounds(void);
 cgw_capture_result cgw_capture_revalidate(const char *private_root,
     const char *selected_workspace, cgw_capture_bounds bounds,
     cgw_capture_report *report);
+/* Revalidate first, then stream one JSON array of raw conversation graphs.
+ * The sink may abort by returning zero. Discard any partial output on failure.
+ * This excludes listings, account metadata, receipts and attachment files. */
+cgw_capture_result cgw_capture_export_json(const char *private_root,
+    const char *selected_workspace, cgw_capture_bounds bounds,
+    cgw_chunk_fn sink, void *context, cgw_capture_report *report);
 cgw_capture_result cgw_capture_with_transport(
     const char *private_root, const char *selected_workspace,
     cgw_capture_transport_fn transport, void *transport_context,

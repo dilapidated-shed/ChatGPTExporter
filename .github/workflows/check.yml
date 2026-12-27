@@ -31,7 +31,9 @@ jobs:
       - name: Native bounded WebView bridge contract
         run: make -C native check-webview
       - name: Host-only TLS fixture dependencies
-        run: sudo apt-get install -y pkg-config libcurl4-openssl-dev libssl-dev openssl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libcurl4-openssl-dev libssl-dev openssl
       - name: Native private content-addressed storage
         run: make -C native check-store
       - name: Android no-hardlink publication, host syscall controls
