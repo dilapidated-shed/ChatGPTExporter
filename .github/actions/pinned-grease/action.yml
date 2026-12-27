@@ -1,0 +1,37 @@
+name: Pinned Grease for the Android exporter
+description: Reproduce the host executable used in Grease run 48889731727 and verify its original digest.
+runs:
+  using: composite
+  steps:
+    - name: Permit the pinned ASAN runtime on the ephemeral host
+      shell: sh
+      run: sudo sysctl vm.mmap_rnd_bits=28
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      id: runtime
+      with:
+        path: grease-runtime/_bin/cxx-asan/ysh
+        key: exporter-grease-ubuntu24-x64-7e31cd05b7a9d8fb2a4a9e003a7f3fcb0159138506d17f0fb28da8cbe22aa85c
+
+    # Grease 9445c198c8154f4db59ee4d885b1275f98d99cc5 pins this Oils tree.
+    # Use the producer's existing build entry point only to bootstrap Grease.
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      if: steps.runtime.outputs.cache-hit != 'true'
+      with:
+        repository: dilapidated-shed/oils
+        ref: 5651cf97a1b5042f24f14112a7ade9a1518eb0bc
+        path: source-worktree
+        persist-credentials: false
+    - name: Rebuild from the same source and check the producer's tests
+      if: steps.runtime.outputs.cache-hit != 'true'
+      working-directory: source-worktree
+      env:
+        REPO_ROOT: ${{ github.workspace }}/source-worktree
+      shell: sh
+      run: |
+        soil/github-actions.sh run-job cpp-spec podman
+        grep -Fx 5651cf97a1b5042f24f14112a7ade9a1518eb0bc _tmp/soil/commit-hash.txt
+        soil/host-shim.sh did-all-succeed cpp-spec
+        install -Dm755 _bin/cxx-asan/ysh ../grease-runtime/_bin/cxx-asan/ysh
+    - name: Verify the executable on both cold and cached runs
+      shell: sh
+      run: echo '7e31cd05b7a9d8fb2a4a9e003a7f3fcb0159138506d17f0fb28da8cbe22aa85c  grease-runtime/_bin/cxx-asan/ysh' | sha256sum -c -
