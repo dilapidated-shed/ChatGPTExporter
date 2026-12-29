@@ -125,24 +125,30 @@ export class ChatGptDetailFetcher {
       responseBytes: response.responseBytes,
       correlationId: response.correlationId,
     };
+    // Finish everything already returned before any fallible network request.
+    // Checkpoint order can differ from the caller's inventory order.
     const conversations: RetrievedConversationDetail[] = [];
-    for (const conversation of group) {
+    const pending: { index: number; reason: BatchFallbackReason }[] = [];
+    for (const [index, conversation] of group.entries()) {
       const candidate = candidateById.get(conversation.conversationId);
-      let retrieved: RetrievedConversationDetail;
       if (!candidate || candidate.issue || !candidate.parsed) {
-        retrieved = await this.fetchCurrent(conversation, candidate?.issue ?? "batch_missing");
-      } else {
-        retrieved = {
-          inventory: conversation,
-          detail: candidate.parsed,
-          raw: candidate.raw,
-          source: "batch",
-          correlationId: response.correlationId,
-          responseBytes: response.responseBytes,
-        };
+        pending.push({ index, reason: candidate?.issue ?? "batch_missing" });
+        continue;
       }
-      conversations.push(retrieved);
-      // Never wait for the whole group to succeed before persisting a finished unit.
+      const retrieved: RetrievedConversationDetail = {
+        inventory: conversation,
+        detail: candidate.parsed,
+        raw: candidate.raw,
+        source: "batch",
+        correlationId: response.correlationId,
+        responseBytes: response.responseBytes,
+      };
+      conversations[index] = retrieved;
+      await checkpoint?.({ batches: [batch], conversations: [retrieved] });
+    }
+    for (const { index, reason } of pending) {
+      const retrieved = await this.fetchCurrent(group[index]!, reason);
+      conversations[index] = retrieved;
       await checkpoint?.({ batches: [batch], conversations: [retrieved] });
     }
     return { batch, conversations };

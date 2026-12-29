@@ -49,6 +49,76 @@ describe("X3 D04 checkpoint survival", () => {
     expect((await auditArchive({ filesystem: fs, extensionVersion: "synthetic" })).terminalState).toBe("complete");
   });
 
+  it("retains all other conversations for every position of one failed lookup", async () => {
+    for (let width = 2; width <= 10; width++) {
+      for (let missing = 0; missing < width; missing++) {
+        const ids = Array.from({ length: width }, (_, i) => "test-" + i);
+        const failed = ids[missing]!;
+        const good = ids.filter(id => id !== failed);
+        const fs = await filesystem(ids.map(id => item(id)));
+        const run = (t: ReturnType<typeof transport>, runId: string) => new ChatGptCaptureEngine({
+          filesystem: fs, transport: t, workspace, runId, batchSize: width,
+          includeAssets: false, includeAccountArtifacts: false,
+        }).run();
+        const first = transport(op => {
+          if (op.operation === "conversation_batch") return [...good].reverse().map(id => conversationDetail({ id })) as any;
+          if (op.operation === "conversation_current" && op.parameters.conversationId === failed) throw http(503);
+          throw new Error("unexpected operation");
+        });
+        await expect(run(first, "first")).rejects.toMatchObject({ status: 503 });
+        const report = JSON.parse((await fs.readText("reports/capture-first.json"))!);
+        expect(report).toMatchObject({ capturedCount: width - 1, failedCount: 1 });
+        for (const id of good) {
+          const base = conversationBasePath(id);
+          expect(await fs.readText(base + "/complete.json")).toBeDefined();
+          const marker = JSON.parse((await fs.readText(base + "/raw-complete.json"))!);
+          expect(marker.retrievalSource).toBe("batch");
+          expect(marker.batchHash).toBeTruthy();
+        }
+        const second = transport(op => {
+          if (op.operation !== "conversation_batch") throw new Error("unexpected fallback on resume");
+          expect(op.parameters.conversationIds).toEqual([failed]);
+          return [conversationDetail({ id: failed })] as any;
+        });
+        expect(await run(second, "second")).toMatchObject({ capturedCount: 1, skippedCount: width - 1, failedCount: 0 });
+      }
+    }
+  }, 30000);
+
+  it("persists valid results before fallback but returns the inventory order", async () => {
+    const t = transport(op => {
+      if (op.operation === "conversation_batch") return [
+        conversationDetail({ id: "last" }), conversationDetail({ id: "duplicate" }),
+        conversationDetail({ id: "duplicate" }), conversationDetail({ id: "middle" }),
+      ] as any;
+      if (op.operation === "conversation_current") {
+        const id = op.parameters.conversationId;
+        return page(["m-" + id], null, { conversation_id: id });
+      }
+      throw new Error("unexpected operation");
+    });
+    const ids = ["missing", "middle", "duplicate", "last"];
+    const saved: string[] = [];
+    const result = await new ChatGptDetailFetcher(t, workspace).fetchAll(ids.map(id => item(id)), async checkpoint => {
+      saved.push(...checkpoint.conversations.map(c => c.inventory.conversationId));
+    });
+    expect(saved).toEqual(["middle", "last", "missing", "duplicate"]);
+    expect(result.conversations.map(c => c.inventory.conversationId)).toEqual(ids);
+    expect(result.conversations.map(c => c.fallbackReason)).toEqual(["batch_missing", undefined, "batch_duplicate", undefined]);
+  });
+
+  it("rejects a wrong fallback identity without dropping a later valid sibling", async () => {
+    const t = transport(op => {
+      if (op.operation === "conversation_batch") return [conversationDetail({ id: "good" })] as any;
+      return page(["other"], null, { conversation_id: "not-the-requested-id" });
+    });
+    const saved: string[] = [];
+    await expect(new ChatGptDetailFetcher(t, workspace).fetchAll([item("bad"), item("good")], async checkpoint => {
+      saved.push(...checkpoint.conversations.map(c => c.inventory.conversationId));
+    })).rejects.toMatchObject({ code: "DETAIL_ID_MISMATCH" });
+    expect(saved).toEqual(["good"]);
+  });
+
   it("saves the first plural-recovered sibling after batch 404 when the next history fails", async () => {
     const fs = await filesystem([item("first"), item("second")]);
     const firstPage = page(["m-1"], null, { conversation_id: "first" });
