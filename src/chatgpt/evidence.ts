@@ -29,14 +29,21 @@ export function validateConversationEvidence(
   const detail = parseConversationDetail(raw);
   identity(raw, conversationId, true, source === "shared" && !plural);
   if (graphFindings(detail).length) fail("graph");
+  // A child can precede its parent. Index each sibling list once, then
+  // report malformed edges in the same order as the original traversal.
+  const nodes = Object.values(detail.mapping);
+  const childrenByParent = new Map<string, Set<string>>();
+  for (const node of nodes) {
+    if (node.children.length) childrenByParent.set(node.id, new Set(node.children));
+  }
   const messages = new Set<string>();
-  for (const node of Object.values(detail.mapping)) {
+  for (const node of nodes) {
     if (node.message) {
       if (messages.has(node.message.id)) fail("duplicate graph message");
       messages.add(node.message.id);
     }
-    if (node.parent !== null && !detail.mapping[node.parent]?.children.includes(node.id)) fail("parent/child agreement");
-    if (new Set(node.children).size !== node.children.length) fail("duplicate child");
+    if (node.parent !== null && !childrenByParent.get(node.parent)?.has(node.id)) fail("parent/child agreement");
+    if ((childrenByParent.get(node.id)?.size ?? 0) !== node.children.length) fail("duplicate child");
     for (const child of node.children) if (detail.mapping[child]?.parent !== node.id) fail("child/parent agreement");
   }
   return { detail, coverage: {
