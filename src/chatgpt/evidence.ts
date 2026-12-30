@@ -30,14 +30,26 @@ export function validateConversationEvidence(
   identity(raw, conversationId, true, source === "shared" && !plural);
   if (graphFindings(detail).length) fail("graph");
   const messages = new Set<string>();
-  for (const node of Object.values(detail.mapping)) {
+  const nodes = Object.values(detail.mapping);
+  const childrenByParent = new Map<string, Set<string>>();
+  for (const node of nodes) {
     if (node.message) {
       if (messages.has(node.message.id)) fail("duplicate graph message");
       messages.add(node.message.id);
     }
-    if (node.parent !== null && !detail.mapping[node.parent]?.children.includes(node.id)) fail("parent/child agreement");
-    if (new Set(node.children).size !== node.children.length) fail("duplicate child");
-    for (const child of node.children) if (detail.mapping[child]?.parent !== node.id) fail("child/parent agreement");
+    if (!node.children.length) continue;
+    const children = new Set<string>();
+    for (const child of node.children) {
+      if (children.has(child)) fail("duplicate child");
+      children.add(child);
+      if (detail.mapping[child]?.parent !== node.id) fail("child/parent agreement");
+    }
+    childrenByParent.set(node.id, children);
+  }
+  // Children may precede their parents. Check the reverse links only once
+  // every sibling list is indexed, leaving the original order untouched.
+  for (const node of nodes) {
+    if (node.parent !== null && !childrenByParent.get(node.parent)?.has(node.id)) fail("parent/child agreement");
   }
   return { detail, coverage: {
     messages: plural ? "current_branch" : "returned_provider_graph",
