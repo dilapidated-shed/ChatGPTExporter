@@ -13,6 +13,30 @@ export interface InventoryEvidenceResult {
 
 /** Read authoritative files and replay every declared chain, without trusting flags. */
 export async function validateInventoryEvidence(filesystem: ArchiveFileSystem, inventory: ConversationInventory): Promise<InventoryEvidenceResult> {
+  const result = await replayInventory(filesystem, inventory);
+  const comparison = inventory.discovery?.comparison;
+  if (!comparison || result.errors.length) return result;
+  const { previousHash } = comparison;
+  const text = typeof previousHash === "string" && /^[0-9a-f]{64}$/.test(previousHash)
+    ? await filesystem.readText(`source/inventory/snapshots/inventory-${previousHash}.json`) : undefined;
+  const previous = parseJson<ConversationInventory>(text);
+  // Only replay the immediate predecessor. Do not recursively walk all earlier scans.
+  if (!text || !previous || await sha256Hex(text) !== previousHash
+    || previous.workspaceFingerprint !== inventory.workspaceFingerprint
+    || (await replayInventory(filesystem, previous)).errors.length) {
+    result.errors.push("invalid previous inventory for comparison");
+    return result;
+  }
+  const before = new Set(previous.conversations.map(item => item.conversationId));
+  const common = inventory.conversations.filter(item => before.has(item.conversationId)).length;
+  if (inventory.conversations.length - common !== comparison.newlyObserved
+    || before.size - common !== comparison.noLongerObserved) {
+    result.errors.push("inventory comparison differs from recorded observations");
+  }
+  return result;
+}
+
+async function replayInventory(filesystem: ArchiveFileSystem, inventory: ConversationInventory): Promise<InventoryEvidenceResult> {
   const errors: string[] = [];
   if (!Array.isArray(inventory.pages) || !Array.isArray(inventory.chains) || !Array.isArray(inventory.conversations)) {
     return { coverage: "page_receipts", errors: ["invalid inventory collections"] };
@@ -35,6 +59,8 @@ export async function validateInventoryEvidence(filesystem: ArchiveFileSystem, i
     const seenCursors = new Set<string>();
     const seenIds = new Set<string>();
     let itemCount = 0;
+    let lastReportedTotal: number | null = null;
+    let offsetInstability = false;
     for (const [index, page] of pages.entries()) {
       const path = `source/inventory/${safePathSegment(page.scope)}/${safePathSegment(page.chainId, "chain", 220)}/page-${String(page.pageNumber).padStart(6, "0")}-${page.rawResponseHash}.json`;
       const text = await filesystem.readText(path);
@@ -68,6 +94,7 @@ export async function validateInventoryEvidence(filesystem: ArchiveFileSystem, i
         observed.set(conversationId, record);
       }
       const duplicates = ids.filter(id => seenIds.has(id)).length;
+      if (chain.scope !== "project" && (duplicates > 0 || new Set(ids).size !== ids.length)) offsetInstability = true;
       ids.forEach(id => seenIds.add(id));
       itemCount += items.length;
       if (page.pageNumber !== index + 1 || page.itemCount !== items.length || page.duplicateCount !== duplicates
@@ -87,14 +114,36 @@ export async function validateInventoryEvidence(filesystem: ArchiveFileSystem, i
         if (page.request.offset !== offset || !Number.isInteger(page.request.limit) || page.request.limit! < 1 || page.nextCursor !== null
           || (total !== null && (!Number.isInteger(total) || Number(total) < 0))) errors.push(`offset linkage: ${path}`);
         offset += items.length;
+        if (typeof total === "number") {
+          if ((lastReportedTotal !== null && lastReportedTotal !== total) || total < offset) offsetInstability = true;
+          lastReportedTotal = total;
+        }
         if (!items.length) {
-          if (total !== null && offset < Number(total)) errors.push(`premature empty: ${path}`);
+          if (total !== null && offset < Number(total)) {
+            if (page.request.offset === 0) errors.push(`premature empty: ${path}`);
+            else offsetInstability = true;
+          }
           termination = total === 0 && offset === 0 ? "recognized_empty_account" : "empty_page";
-        } else if (total !== null && offset >= Number(total)) termination = "declared_total_reached";
+        } else if (inventory.discovery) {
+          if (total !== null && offset >= Number(total) && items.length < Number(page.request.limit)) termination = "short_page";
+        } else if (total !== null && offset >= Number(total)) {
+          // Older captured inventories used a total-only stop. Replay their
+          // historical contract without upgrading their provider coverage.
+          termination = "declared_total_reached";
+        }
       }
       if (page.terminationReason !== termination || Boolean(termination) !== final || (final && chain.terminationReason !== termination)) errors.push(`termination: ${path}`);
     }
     if (chain.itemCount !== itemCount || chain.uniqueConversationCount !== (chain.scope === "project" && !chain.projectId ? 0 : seenIds.size)) errors.push(`chain summary: ${key}`);
+    if (inventory.discovery && chain.scope !== "project" && chain.offsetInstability !== offsetInstability) errors.push(`offset instability mismatch: ${key}`);
+  }
+  if (inventory.discovery) {
+    const traversalComplete = inventory.chains.every(chain => chain.complete === true && chain.terminationReason !== null);
+    const offsetInstability = inventory.chains.some(chain => chain.offsetInstability === true);
+    if (inventory.discovery.traversalComplete !== traversalComplete
+      || inventory.discovery.providerSnapshot !== "unverified"
+      || inventory.discovery.offsetInstability !== offsetInstability
+      || inventory.complete !== (traversalComplete && !offsetInstability)) errors.push("discovery claims disagree with raw traversal");
   }
   for (const page of inventory.pages) if (!declaredChains.has(`${page.scope}/${page.chainId}`)) errors.push("undeclared page chain");
   if (!declaredChains.size) errors.push("missing inventory chains");
