@@ -45,6 +45,8 @@ export function conversationBasePath(conversationId: string): string {
   return path;
 }
 
+export const offlineConversationBasePath = conversationBasePath;
+
 export function extensionFromMediaType(mediaType: string | null, bytes?: Uint8Array): string {
   const magic = bytes === undefined ? null : extensionFromMagic(bytes);
   if (magic) return magic;

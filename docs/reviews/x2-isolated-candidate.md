@@ -11,4 +11,3 @@ This candidate transplants **only X2 production repairs**, the 51-case focused X
 - The frozen third-party source mirrors, which triggered three synthetic-cookie privacy scanner findings in the audit branch, are **not included** in this production-focused candidate; no scanner exceptions or mirror modifications were made.
 - Valid legacy batch/singular inputs remain supported. Current-branch completeness is not provider-wide graph/version completeness; account snapshot completeness is not established.
 - No production merge, release, live account export, private credential handling, or filesystem migration is authorized by this draft. Do not merge without actual non-bypassable Flexible Pipes dispatch plus independent ai-ci acceptance and relevant live verification.
-

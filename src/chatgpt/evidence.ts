@@ -29,14 +29,21 @@ export function validateConversationEvidence(
   const detail = parseConversationDetail(raw);
   identity(raw, conversationId, true, source === "shared" && !plural);
   if (graphFindings(detail).length) fail("graph");
+  // A child can precede its parent. Index each sibling list once, then
+  // report malformed edges in the same order as the original traversal.
+  const nodes = Object.values(detail.mapping);
+  const childrenByParent = new Map<string, Set<string>>();
+  for (const node of nodes) {
+    if (node.children.length) childrenByParent.set(node.id, new Set(node.children));
+  }
   const messages = new Set<string>();
-  for (const node of Object.values(detail.mapping)) {
+  for (const node of nodes) {
     if (node.message) {
       if (messages.has(node.message.id)) fail("duplicate graph message");
       messages.add(node.message.id);
     }
-    if (node.parent !== null && !detail.mapping[node.parent]?.children.includes(node.id)) fail("parent/child agreement");
-    if (new Set(node.children).size !== node.children.length) fail("duplicate child");
+    if (node.parent !== null && !childrenByParent.get(node.parent)?.has(node.id)) fail("parent/child agreement");
+    if ((childrenByParent.get(node.id)?.size ?? 0) !== node.children.length) fail("duplicate child");
     for (const child of node.children) if (detail.mapping[child]?.parent !== node.id) fail("child/parent agreement");
   }
   return { detail, coverage: {
@@ -51,7 +58,9 @@ function replayPagination(raw: JsonObject, conversationId: string): void {
   if (evidence.schema_version !== 1 || evidence.complete !== true || !Array.isArray(evidence.pages)
     || evidence.pages.length < 1 || evidence.pages.length > 10_000 || evidence.page_count !== evidence.pages.length) fail("page count");
   const messages = new Map<string, JsonValue>();
-  let chronologicalIds: string[] = [];
+  const chronologicalGroups: string[][] = [];
+  const ordinalById = new Map<string, number>();
+  let oldestOrdinal = 0;
   let expectedBefore: string | null = null;
   let currentNode: string | null | undefined;
   const cursors = new Set<string>();
@@ -65,7 +74,7 @@ function replayPagination(raw: JsonObject, conversationId: string): void {
     identity(response, conversationId, index === 0);
     const page = parsePaginatedPage(response, index + 1);
     if (index === 0) currentNode = page.currentNode;
-    assertPaginationOverlap(chronologicalIds, page.messages.map(message => message.id));
+    assertPaginationOverlap(ordinalById, page.messages.map(message => message.id));
     const freshIds: string[] = [];
     for (const message of page.messages) {
       const previous = messages.get(message.id);
@@ -76,7 +85,10 @@ function replayPagination(raw: JsonObject, conversationId: string): void {
         freshIds.push(message.id);
       }
     }
-    chronologicalIds = [...freshIds, ...chronologicalIds];
+    for (let position = freshIds.length - 1; position >= 0; position -= 1) {
+      ordinalById.set(freshIds[position]!, --oldestOrdinal);
+    }
+    chronologicalGroups.push(freshIds);
     if (page.hasPreviousPage) {
       const cursor = page.startCursor;
       if (cursor === null || cursor.length > 2_048 || /[\u0000-\u001f\u007f]/.test(cursor)
@@ -85,6 +97,7 @@ function replayPagination(raw: JsonObject, conversationId: string): void {
       expectedBefore = cursor;
     } else if (index !== evidence.pages.length - 1) fail("page after terminal");
   }
+  const chronologicalIds = chronologicalGroups.reverse().flat();
   if (!chronologicalIds.length || (currentNode != null && !messages.has(currentNode))) fail("current node");
   const rootId = linearRootId(conversationId, new Set(chronologicalIds));
   const mapping: JsonObject = {
