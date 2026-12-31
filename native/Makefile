@@ -34,5 +34,5 @@ build/test_cgw_object_rename: cgw_object_store.c cgw_object_store.h test_cgw_obj
 	$(CC) $(CFLAGS) -DCGW_TEST_RENAME_PUBLICATION -Wl,--wrap=fsync -o $@ cgw_object_store.c test_cgw_object_store.c -lcrypto
 
 check-store: build/test_cgw_object_store build/test_cgw_object_rename
-	./build/test_cgw_object_store
 	./build/test_cgw_object_rename
+	./build/test_cgw_object_store
