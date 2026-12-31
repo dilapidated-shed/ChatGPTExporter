@@ -15,6 +15,9 @@ const certificatePath = path.join(temporaryRoot, "certificate.pem");
 const keyPath = path.join(temporaryRoot, "key.pem");
 let conversationListingRequests = 0;
 let batchRequests = 0;
+let repeatFirstPage = false;
+const listingOffsets = [];
+const requestedBatches = [];
 execFileSync("openssl", [
   "req", "-x509", "-newkey", "rsa:2048", "-nodes",
   "-keyout", keyPath,
@@ -71,16 +74,25 @@ const server = https.createServer({
     }
     const authorized = request.headers.authorization === "Bearer synthetic-page-local-secret"
       && request.headers["x-authorization"] === "Bearer synthetic-page-local-secret";
+    // X4 requests one more page after a full page, even if the provider's
+    // count hint was reached. The synthetic server must obey offset/limit
+    // rather than repeating the first page and inventing movement.
+    const offset = Number(requestUrl.searchParams.get("offset") ?? 0);
+    const limit = Number(requestUrl.searchParams.get("limit") ?? 100);
+    listingOffsets.push(offset);
+    const start = repeatFirstPage ? 0 : offset;
+    const conversations = [
+      { id: "conversation-1", title: "Synthetic one", create_time: 1, update_time: 2 },
+      { id: "conversation-2", title: "Synthetic two", create_time: 3, update_time: 4 },
+    ];
     setTimeout(() => {
       response.writeHead(authorized ? 200 : 401, { "Content-Type": "application/json" });
       response.end(JSON.stringify(authorized ? {
-        items: [
-          { id: "conversation-1", title: "Synthetic one", create_time: 1, update_time: 2 },
-          { id: "conversation-2", title: "Synthetic two", create_time: 3, update_time: 4 },
-        ],
-        total: 2,
-        offset: Number(requestUrl.searchParams.get("offset") ?? 0),
-        limit: Number(requestUrl.searchParams.get("limit") ?? 100),
+        // The fixture caps pages at one row even when the caller requests more.
+        items: conversations.slice(start, start + Math.min(1, limit)),
+        total: conversations.length,
+        offset,
+        limit,
       } : { error: "fixture rejected request" }));
     }, 75);
     return;
@@ -91,6 +103,7 @@ const server = https.createServer({
     request.on("data", (chunk) => { body += chunk; });
     request.on("end", () => {
       const ids = JSON.parse(body).conversation_ids;
+      requestedBatches.push(ids);
       setTimeout(() => {
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify(ids.map(syntheticConversation)));
@@ -148,7 +161,7 @@ try {
   if (!chromeExecutable) {
     throw new Error("Chromium executable not found; run `npx playwright install chromium` or set CHATGPT_EXPORTER_CHROME.");
   }
-  context = await chromium.launchPersistentContext(path.join(temporaryRoot, "profile"), {
+  const launch = () => chromium.launchPersistentContext(path.join(temporaryRoot, "profile"), {
     executablePath: chromeExecutable,
     headless: true,
     ignoreHTTPSErrors: true,
@@ -160,13 +173,14 @@ try {
       "--no-proxy-server",
     ],
   });
+  context = await launch();
   const chatgptPage = await context.newPage();
   await chatgptPage.goto(`https://chatgpt.com:${address.port}/`, { waitUntil: "domcontentloaded" });
 
   let worker = context.serviceWorkers()[0];
   worker ??= await context.waitForEvent("serviceworker", { timeout: 15_000 });
   const extensionId = new URL(worker.url()).host;
-  const dashboard = await context.newPage();
+  let dashboard = await context.newPage();
   await dashboard.goto(`chrome-extension://${extensionId}/dashboard.html`);
 
   const tab = await dashboard.evaluate(async () => chrome.runtime.sendMessage({ type: "CHATGPT_EXPORTER_FIND_TAB" }));
@@ -322,7 +336,32 @@ try {
   assert(conversationListingRequests === listingRequestsBeforeInventory + 1, "Pause allowed the next inventory request to start.");
   await dashboard.locator("#resume-run:not([disabled])").click();
   await dashboard.locator("#confirm-inventory:not([disabled])").waitFor();
-  assert((await dashboard.locator("#inventory-summary").textContent())?.includes("2 conversations"), "Dashboard inventory summary did not reconcile two conversations.");
+  const readInventory = async () => {
+    const root = await navigator.storage.getDirectory();
+    const archives = [];
+    for await (const [name, handle] of root.entries()) {
+      if (handle.kind === "directory" && name.startsWith("ChatGPTExport-")) archives.push(handle);
+    }
+    if (archives.length !== 1) throw new Error("Expected one synthetic workspace archive.");
+    const inventoryHandle = await archives[0].getFileHandle("inventory.json");
+    const inventory = JSON.parse(await (await inventoryHandle.getFile()).text());
+    return {
+      ids: inventory.conversations.map((record) => record.conversationId).sort(),
+      complete: inventory.complete,
+      traversalComplete: inventory.discovery?.traversalComplete,
+      providerSnapshot: inventory.discovery?.providerSnapshot,
+      offsetInstability: inventory.discovery?.offsetInstability,
+    };
+  };
+  const observedInventory = await dashboard.evaluate(readInventory);
+  assert(JSON.stringify(observedInventory.ids) === JSON.stringify(["conversation-1", "conversation-2"])
+    && observedInventory.complete === true
+    && observedInventory.traversalComplete === true
+    && observedInventory.providerSnapshot === "unverified"
+    && observedInventory.offsetInstability === false,
+    "Persisted synthetic inventory did not reconcile exact IDs and honest provider coverage.");
+  assert((await dashboard.locator("#inventory-summary").textContent())?.includes("2 observed conversations"),
+    "Dashboard did not accurately label the two observed conversations.");
   await dashboard.locator("#confirm-inventory").click();
 
   await dashboard.locator("#scope-account").uncheck();
@@ -333,8 +372,80 @@ try {
   await dashboard.locator('#status[data-state="paused"]').waitFor();
   await new Promise((resolve) => setTimeout(resolve, 250));
   assert(batchRequests === 1, "Pause allowed the next capture batch to start.");
-  await dashboard.locator("#resume-run:not([disabled])").click();
+  const completedIds = async () => {
+    const root = await navigator.storage.getDirectory();
+    const ids = [];
+    for await (const [name, dir] of root.entries()) {
+      if (!name.startsWith("ChatGPTExport-")) continue;
+      let conversations;
+      try { conversations = await dir.getDirectoryHandle("conversations"); }
+      catch (error) { if (error.name === "NotFoundError") continue; throw error; }
+      for await (const [id, folder] of conversations.entries()) {
+        try {
+          const handle = await folder.getFileHandle("complete.json");
+          const marker = JSON.parse(await (await handle.getFile()).text());
+          if (marker.conversationId !== id) throw new Error("Completion identity mismatch.");
+          ids.push(id);
+        } catch (error) { if (error.name !== "NotFoundError") throw error; }
+      }
+    }
+    return ids.sort();
+  };
+  // A paused transport may still be writing the first result. Wait for its
+  // completion file, then close Chromium before any second request can start.
+  const deadline = Date.now() + 15_000;
+  while (!(await dashboard.evaluate(completedIds)).length && Date.now() < deadline) {
+    await dashboard.waitForTimeout(100);
+  }
+  assert(JSON.stringify(await dashboard.evaluate(completedIds)) === '["conversation-1"]',
+    "The interrupted run must contain exactly one committed conversation.");
+  await context.close();
+  context = await launch();
+  const reopened = await context.newPage();
+  await reopened.goto(`https://chatgpt.com:${address.port}/`, { waitUntil: "domcontentloaded" });
+  dashboard = await context.newPage();
+  await dashboard.goto(`chrome-extension://${extensionId}/dashboard.html`);
+  assert(JSON.stringify(await dashboard.evaluate(completedIds)) === '["conversation-1"]',
+    "The committed ID did not survive browser restart.");
+  await dashboard.locator("#find-chatgpt").click();
+  await dashboard.locator("#workspace-select:not([disabled])").waitFor();
+  await dashboard.locator("#workspace-select").selectOption({ index: 1 });
+  await dashboard.locator("#preflight-workspace").click();
+  await dashboard.locator("#run-inventory:not([disabled])").waitFor();
+  await dashboard.locator("#scope-projects").uncheck();
+  await dashboard.locator("#scope-shared").uncheck();
+  await dashboard.locator("#request-delay").fill("100");
+
+  // A stale page repeats the first ID at offset one while still reporting two.
+  listingOffsets.length = 0;
+  repeatFirstPage = true;
+  await dashboard.locator("#run-inventory").click();
+  await dashboard.locator('#status[data-state="error"]').waitFor();
+  assert((await dashboard.locator("#status").textContent())?.includes("repeated an ordered page")
+    && JSON.stringify(listingOffsets) === "[0,1]"
+    && await dashboard.locator("#confirm-inventory").isDisabled(),
+    "The repeated first page should invalidate discovery despite its unchanged total.");
+  assert(JSON.stringify(await dashboard.evaluate(readInventory)) === JSON.stringify(observedInventory),
+    "An unsuccessful scan replaced the previous inventory.");
+
+  // Inventory is replayed from offset zero for both scopes. Only the missing
+  // conversation should be fetched during resumed body capture.
+  repeatFirstPage = false;
+  listingOffsets.length = 0;
+  await dashboard.locator("#run-inventory:not([disabled])").click();
+  await dashboard.locator("#confirm-inventory:not([disabled])").waitFor();
+  assert(JSON.stringify(listingOffsets) === "[0,1,0,1]"
+    && JSON.stringify(await dashboard.evaluate(readInventory)) === JSON.stringify(observedInventory),
+    "Rescanned offsets or exact inventory identities differ after restart.");
+  await dashboard.locator("#confirm-inventory").click();
+  await dashboard.locator("#scope-account").uncheck();
+  await dashboard.locator("#scope-assets").uncheck();
+  await dashboard.locator("#batch-size").fill("1");
+  await dashboard.locator("#run-capture").click();
   await dashboard.locator('#status[data-state="complete"]').waitFor({ timeout: 15_000 });
+  assert(JSON.stringify(requestedBatches) === '[["conversation-1"],["conversation-2"]]'
+    && JSON.stringify(await dashboard.evaluate(completedIds)) === '["conversation-1","conversation-2"]',
+    "Browser resume fetched the wrong IDs or failed to commit both conversations.");
   assert((await dashboard.locator("#status").textContent())?.includes("Capture complete"), "Dashboard capture did not reach an audited complete state.");
   const firstTreeHash = await dashboard.evaluate(hashAuthoritativeArchiveTree);
   assert(firstTreeHash.pathCount >= 18 && typeof firstTreeHash.hash === "string", "Packaged dashboard did not publish the expected archive tree.");
