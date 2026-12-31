@@ -90,6 +90,8 @@ export interface ConversationInventory {
   discovery?: {
     traversalComplete: boolean;
     providerSnapshot: "unverified";
+    /** Set difference from the preceding inventory, independent of page drift. */
+    comparison?: { previousHash: string; newlyObserved: number; noLongerObserved: number };
     offsetInstability: boolean;
   };
   evidenceModel?: "page_receipts_v1";

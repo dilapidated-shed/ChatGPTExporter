@@ -13,6 +13,30 @@ export interface InventoryEvidenceResult {
 
 /** Read authoritative files and replay every declared chain, without trusting flags. */
 export async function validateInventoryEvidence(filesystem: ArchiveFileSystem, inventory: ConversationInventory): Promise<InventoryEvidenceResult> {
+  const result = await replayInventory(filesystem, inventory);
+  const comparison = inventory.discovery?.comparison;
+  if (!comparison || result.errors.length) return result;
+  const { previousHash } = comparison;
+  const text = typeof previousHash === "string" && /^[0-9a-f]{64}$/.test(previousHash)
+    ? await filesystem.readText(`source/inventory/snapshots/inventory-${previousHash}.json`) : undefined;
+  const previous = parseJson<ConversationInventory>(text);
+  // Only replay the immediate predecessor. Do not recursively walk all earlier scans.
+  if (!text || !previous || await sha256Hex(text) !== previousHash
+    || previous.workspaceFingerprint !== inventory.workspaceFingerprint
+    || (await replayInventory(filesystem, previous)).errors.length) {
+    result.errors.push("invalid previous inventory for comparison");
+    return result;
+  }
+  const before = new Set(previous.conversations.map(item => item.conversationId));
+  const common = inventory.conversations.filter(item => before.has(item.conversationId)).length;
+  if (inventory.conversations.length - common !== comparison.newlyObserved
+    || before.size - common !== comparison.noLongerObserved) {
+    result.errors.push("inventory comparison differs from recorded observations");
+  }
+  return result;
+}
+
+async function replayInventory(filesystem: ArchiveFileSystem, inventory: ConversationInventory): Promise<InventoryEvidenceResult> {
   const errors: string[] = [];
   if (!Array.isArray(inventory.pages) || !Array.isArray(inventory.chains) || !Array.isArray(inventory.conversations)) {
     return { coverage: "page_receipts", errors: ["invalid inventory collections"] };
