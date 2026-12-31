@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Refresh package index before native fixture installation
+        run: sudo apt-get update
       - name: Credential-free native web contract
         run: make -C native check
       - name: Host-only TLS fixture dependencies
