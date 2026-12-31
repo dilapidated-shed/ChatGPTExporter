@@ -2,6 +2,8 @@
 #include "cgw_object_store.h"
 
 #include <fcntl.h>
+#include <errno.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,8 +23,62 @@ static void path(char *dest, size_t cap, const char *root, const char *relative)
           "test filesystem path capacity");
 }
 
+/* Linker wrapper is confined to the two Linux test executables. */
+static unsigned sync_until_failure;
+int __real_fsync(int fd);
+int __wrap_fsync(int fd)
+{
+    if (sync_until_failure && --sync_until_failure == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fsync(fd);
+}
+
+static void failed_publication(unsigned point)
+{
+    char root[] = "/tmp/cgw-failure-XXXXXX";
+    check(mkdtemp(root) != NULL, "private failure root");
+    pid_t child = fork();
+    check(child >= 0, "start publisher");
+    if (!child) {
+        cgw_store *store = cgw_store_open(root);
+        check(store && cgw_store_begin(store) == CGW_STORE_OK, "begin publication");
+        check(cgw_store_sink(store, (const unsigned char *)"abc", 3), "stage body");
+        cgw_store_receipt receipt;
+        memset(&receipt, 0xa5, sizeof(receipt));
+        sync_until_failure = point;
+        check(cgw_store_commit(store, &receipt) == CGW_STORE_IO_ERROR, "sync refused");
+        check(!sync_until_failure && !receipt.bytes && !receipt.sha256[0]
+              && !receipt.already_present, "no receipt for failed publication");
+        cgw_store_abort(store);
+        cgw_store_close(store);
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status)
+          && !WEXITSTATUS(status), "publisher reported the expected failure");
+    char name[512];
+    path(name, sizeof(name), root, "objects/"
+         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    check((access(name, F_OK) == 0) == (point > 1), "visibility at failed sync");
+    cgw_store *retry = cgw_store_open(root);
+    check(retry && cgw_store_begin(retry) == CGW_STORE_OK, "reopen in separate process");
+    check(cgw_store_sink(retry, (const unsigned char *)"abc", 3), "restage");
+    cgw_store_receipt receipt;
+    check(cgw_store_commit(retry, &receipt) == CGW_STORE_OK && receipt.bytes == 3
+          && receipt.already_present == (point > 1), "reconcile only verified object");
+    cgw_store_close(retry);
+    check(unlink(name) == 0, "one final object");
+    path(name, sizeof(name), root, "objects");
+    check(rmdir(name) == 0, "no extra object");
+    path(name, sizeof(name), root, ".staging");
+    check(rmdir(name) == 0 && rmdir(root) == 0, "no stage or extra record");
+}
+
 int main(void)
 {
+    for (unsigned point = 1; point <= 3; ++point) failed_publication(point);
     char root[] = "/tmp/cgw-objects-XXXXXX";
     check(mkdtemp(root) != NULL, "private test root created");
 

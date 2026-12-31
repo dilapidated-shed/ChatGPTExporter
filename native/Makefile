@@ -27,7 +27,12 @@ check-https: build/test_cgw_https
 .PHONY: check-store
 build/test_cgw_object_store: cgw_object_store.c cgw_object_store.h test_cgw_object_store.c
 	mkdir -p build
-	$(CC) $(CFLAGS) -o $@ cgw_object_store.c test_cgw_object_store.c -lcrypto
+	$(CC) $(CFLAGS) -Wl,--wrap=fsync -o $@ cgw_object_store.c test_cgw_object_store.c -lcrypto
 
-check-store: build/test_cgw_object_store
+build/test_cgw_object_rename: cgw_object_store.c cgw_object_store.h test_cgw_object_store.c
+	mkdir -p build
+	$(CC) $(CFLAGS) -DCGW_TEST_RENAME_PUBLICATION -Wl,--wrap=fsync -o $@ cgw_object_store.c test_cgw_object_store.c -lcrypto
+
+check-store: build/test_cgw_object_store build/test_cgw_object_rename
 	./build/test_cgw_object_store
+	./build/test_cgw_object_rename

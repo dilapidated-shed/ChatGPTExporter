@@ -47,6 +47,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path)
         if self.path == "/backend-api/conversations?offset=0&limit=2&order=updated":
             self.respond(200, b'{"items":[],"total":0}')
+        elif path.path == "/backend-api/share/multi-chunk":
+            self.respond(200, b'{"data":"' + b"x" * 65536 + b'"}')
         elif path.path == "/backend-api/share/oversized":
             self.respond(200, b'{"data":"' + b"x" * 4096 + b'"}')
         elif path.path == "/backend-api/share/redirect":

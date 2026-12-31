@@ -21,7 +21,7 @@ Linux and Android; this draft has only host acceptance.
    fsyncs its contents, and uses an atomic hard link to publish as
    \`objects/<sha256>\`. Existing objects must be verified against their
    own full digest and expected size before deduplication.
-4. It fsyncs the object directory, removes the stage file, and fsyncs the
+4. It fsyncs the object directory, removes any remaining stage file, and fsyncs the
    staging directory before producing a success receipt with hash, bytes
    and deduplication flag. No existing object is replaced. On HTTP failure,
    connection uncertainty, sink failure, process interruption or hash conflict,
@@ -40,8 +40,13 @@ Linux and Android; this draft has only host acceptance.
 
 The first verifies content hashes, private modes, staging, duplicate detection,
 the non-overwrite rule, corrupt existing data, abort and symlink rejection.
-The second streams actual synthetic HTTPS fixture data into the same store,
-checks the published object hash and bytes, and tests rollback after HTTP 429.
+Both Linux and Android publication paths run on Linux. The test publisher
+fails each of the three sync operations in turn. It exits without a receipt.
+Another process inspects visibility and retries, checking that a single
+verified object remains.
+The HTTPS fixture checks rollback on HTTP 429 and after a sink accepts the
+first chunk and rejects the second. Reopening and retrying must yield one
+complete object, even when an earlier attempt already published it.
 No ChatGPT account or browser is contacted.
 
 Host success is **not** evidence of fsync guarantees on a particular Android
