@@ -9,7 +9,7 @@ import { MemoryArchiveFileSystem } from "../../src/core/filesystem";
 import { hashJson, sha256Hex } from "../../src/core/hash";
 import { prettyJson } from "../../src/core/serialization";
 import { conversationDetail } from "../fixtures/chatgpt";
-import { filesystem, fixedNow, history, item, pagesTransport, transport, workspace } from "../fixtures/adversarial";
+import { filesystem, fixedNow, history, item, page, pagesTransport, transport, workspace } from "../fixtures/adversarial";
 
 const base = "conversations/conversation-1";
 function run(fs: MemoryArchiveFileSystem, t: ReturnType<typeof transport>, runId = "capture", includeAssets = false) {
@@ -249,5 +249,72 @@ describe("X2 raw asset reference agreement", () => {
     const report = await auditArchive({ filesystem: fs, extensionVersion: "synthetic" });
     expect(report.findings.some(finding => finding.code === "ASSET_IMPORT_INDEX_MISMATCH")).toBe(true);
     expect(report.terminalState).not.toBe("complete");
+  });
+});
+
+describe("resume and audit against independently specified message order", () => {
+  it("checks every edge after rebuilding offline and refuses a rehashed overlap reversal", async () => {
+    const fs = await filesystem();
+    await run(fs, pagesTransport([page(["b", "c", "d"], "older"), page(["a", "b", "c"])]));
+    const root = "paginated_root_conversation-1";
+    const expected = [
+      [root, null, ["a"], null],
+      ["a", root, ["b"], "a"],
+      ["b", "a", ["c"], "b"],
+      ["c", "b", ["d"], "c"],
+      ["d", "c", [], "d"],
+    ];
+    const checkGraph = async () => {
+      const graph = JSON.parse((await fs.readText(base + "/conversation.json"))!);
+      expect(graph.currentNodeId).toBe("d");
+      expect(graph.nodes).toHaveLength(expected.length);
+      // Follow the actual edges instead of relying on the array's lexical order.
+      const actual = [];
+      let id = graph.rootNodeIds[0];
+      for (let i = 0; id && i < expected.length; i++) {
+        const node = graph.nodes.find((n: { id: string }) => n.id === id);
+        actual.push([node.id, node.parentId, node.childIds, node.messageId]);
+        id = node.childIds[0];
+      }
+      expect(actual).toEqual(expected);
+    };
+    await checkGraph();
+    await fs.remove(base + "/conversation.json");
+    const offline = transport(() => { throw new Error("unexpected fetch"); });
+    expect((await run(fs, offline, "resume")).rebuiltCount).toBe(1);
+    expect(offline.request).not.toHaveBeenCalled();
+    await checkGraph();
+    expect((await auditArchive({ filesystem: fs, extensionVersion: "synthetic" })).terminalState).toBe("complete");
+    const marker = JSON.parse((await fs.readText(base + "/raw-complete.json"))!);
+    const raw = JSON.parse((await fs.readText(marker.detailPath))!);
+    const messages = raw.__pagination_evidence.pages[1].response.messages;
+    [messages[1], messages[2]] = [messages[2], messages[1]];
+    await replaceRaw(fs, marker, raw);
+    expect(await new CaptureStore(fs, "again", workspace.workspaceFingerprint).validRawMarker(item())).toBeUndefined();
+    const report = await auditArchive({ filesystem: fs, extensionVersion: "synthetic" });
+    expect(report.terminalState).toBe("incomplete");
+    expect(report.findings.some(f => f.code === "RAW_EVIDENCE_INVALID")).toBe(true);
+  });
+
+  // Paginated history only represents a linear current branch. Check provider
+  // siblings separately, including a structural node with no message of its own.
+  it.each([["side", "assistant-1"], ["assistant-1", "side"]])("preserves sibling order %s then %s", async (left, right) => {
+    const fs = await filesystem();
+    const detail = conversationDetail();
+    detail.mapping["user-1"]!.children = [left, right];
+    detail.mapping.side = { id: "side", parent: "user-1", children: [], message: null };
+    await run(fs, transport(() => [detail] as any));
+    await fs.remove(base + "/conversation.json");
+    const offline = transport(() => { throw new Error("unexpected fetch"); });
+    expect((await run(fs, offline, "siblings")).rebuiltCount).toBe(1);
+    expect(offline.request).not.toHaveBeenCalled();
+    const graph = JSON.parse((await fs.readText(base + "/conversation.json"))!);
+    expect(graph.nodes).toHaveLength(4);
+    expect(graph.nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "user-1", parentId: "root-1", childIds: [left, right] }),
+      expect.objectContaining({ id: "side", parentId: "user-1", childIds: [], messageId: null }),
+      expect.objectContaining({ id: "assistant-1", parentId: "user-1", childIds: [], messageId: "message-assistant-1" }),
+    ]));
+    expect((await auditArchive({ filesystem: fs, extensionVersion: "synthetic" })).terminalState).toBe("complete");
   });
 });

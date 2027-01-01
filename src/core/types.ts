@@ -90,6 +90,8 @@ export interface ConversationInventory {
   discovery?: {
     traversalComplete: boolean;
     providerSnapshot: "unverified";
+    /** Set difference from the preceding inventory, independent of page drift. */
+    comparison?: { previousHash: string; newlyObserved: number; noLongerObserved: number };
     offsetInstability: boolean;
   };
   evidenceModel?: "page_receipts_v1";
@@ -222,6 +224,8 @@ export interface AssetRecord {
   adapter: string | null;
   status: AssetStatus;
   failure?: SafeFailure;
+  /** Previously captured bytes required on retry, never a current success claim. */
+  repairTarget?: { sha256: string; byteSize: number; relativePath: string };
   rawDescriptor: JsonValue;
 }
 

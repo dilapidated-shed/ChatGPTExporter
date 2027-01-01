@@ -47,7 +47,7 @@ export interface ArchiveAuditReport {
   conversationsIndexHash: string;
   assetsIndexHash: string;
   inventoryCoverage: "page_receipts" | "legacy_unverified";
-  inventoryDiscovery: { traversalComplete: boolean; providerSnapshot: "unverified"; offsetInstability: boolean };
+  inventoryDiscovery: NonNullable<ConversationInventory["discovery"]>;
   conversationCoverage: Array<{ conversationId: string; coverage: ConversationCoverage }>;
   providerGraphCoverage: "unknown";
   versionCoverage: "unknown";
@@ -458,6 +458,9 @@ function renderValidation(report: ArchiveAuditReport): string {
     `Terminal state: **${report.terminalState}**`,
     `Inventory evidence: **${report.inventoryCoverage}**`,
     `Inventory traversal terminated: **${report.inventoryDiscovery.traversalComplete}**; offset instability observed: **${report.inventoryDiscovery.offsetInstability}**.`,
+    ...(report.inventoryDiscovery.comparison ? [
+      `Compared with the preceding scan, **${report.inventoryDiscovery.comparison.newlyObserved}** IDs were newly observed and **${report.inventoryDiscovery.comparison.noLongerObserved}** were no longer observed. Listing scopes may differ.`,
+    ] : []),
     "Provider account snapshot coverage: **unverified** (reported totals are hints, not proof).",
     "Provider graph coverage: **unknown**; version coverage: **unknown**.",
     "Completeness applies to the validated returned graph or current branch, not an exhaustive provider export.",

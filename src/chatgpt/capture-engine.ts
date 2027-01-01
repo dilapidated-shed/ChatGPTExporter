@@ -4,7 +4,7 @@ import { sha256Hex } from "../core/hash";
 import { renderConversationMarkdown } from "../core/markdown";
 import { conversationBasePath, legacyConversationBasePath } from "../core/paths";
 import { parseJson, prettyJson } from "../core/serialization";
-import type { ConversationInventory, InventoryConversation, InventoryProject, JsonValue, ProjectAssetIndex, SafeFailure } from "../core/types";
+import type { ConversationAssetIndex, ConversationInventory, InventoryConversation, InventoryProject, JsonValue, ProjectAssetIndex, SafeFailure } from "../core/types";
 import { ChatGptDetailFetcher, type RawBatchCapture, type RetrievedConversationDetail } from "./capture";
 import type { ChatGptTransport, DiscoveredWorkspace } from "./client";
 import { parseConversationDetail } from "./envelopes";
@@ -228,8 +228,7 @@ export class ChatGptCaptureEngine {
     if (normalized.findings.some((finding) => finding.severity === "error")) throw new Error(`Normalization produced graph errors for ${conversation.conversationId}.`);
     const assets = this.options.includeAssets === false
       ? { schemaVersion: 1 as const, conversationId: conversation.conversationId, status: "not_requested" as const, assets: [] }
-      : await assetManager.capture(detail, conversation, parseJson<import("../core/types").ConversationAssetIndex>(
-        await this.options.filesystem.readText(`${conversationBasePath(conversation.conversationId)}/assets.json`)));
+      : await assetManager.capture(detail, conversation, await this.previousAssets(conversation, rawMarker));
     linkNormalizedAssets(normalized, assets.assets);
     const normalizedText = prettyJson(normalized);
     const markdown = renderConversationMarkdown(normalized);
@@ -271,6 +270,21 @@ export class ChatGptCaptureEngine {
     return assets.status;
   }
 
+  // A new detail revision can legitimately refer to different bytes under
+  // the same name. Only pin repairs to a matching archived record and index.
+  private async previousAssets(conversation: InventoryConversation, raw: RawCompletionMarker): Promise<ConversationAssetIndex | undefined> {
+    const base = conversationBasePath(conversation.conversationId);
+    const marker = parseJson<ConversationCompletionMarker>(await this.options.filesystem.readText(`${base}/complete.json`));
+    if (!marker || marker.schemaVersion !== 1 || marker.provider !== "chatgpt-web"
+      || marker.logicalKey !== conversation.logicalKey || marker.conversationId !== conversation.conversationId
+      || marker.workspaceFingerprint !== this.options.workspace.workspaceFingerprint
+      || marker.detailHash !== raw.detailHash) return undefined;
+    const text = await this.options.filesystem.readText(`${base}/assets.json`);
+    if (text === undefined || await sha256Hex(text) !== marker.assetsHash) return undefined;
+    const index = parseJson<ConversationAssetIndex>(text);
+    return index && Array.isArray(index.assets) && index.status === marker.assetStatus ? index : undefined;
+  }
+
   private requireInventory(inventory: ConversationInventory | undefined): ConversationInventory {
     if (!inventory || inventory.schemaVersion !== 1 || inventory.provider !== "chatgpt-web" || !inventory.complete) throw new Error("A complete ChatGPT inventory is required before capture.");
     if (inventory.workspaceFingerprint !== this.options.workspace.workspaceFingerprint) throw new Error("Inventory workspace fingerprint does not match the selected workspace.");
@@ -306,7 +320,7 @@ export class ChatGptCaptureEngine {
     try {
       const detail = JSON.parse((await this.options.filesystem.readText(rawMarker.detailPath))!);
       const evidence = validateConversationEvidence(detail, conversation.conversationId, rawMarker.retrievalSource);
-      const assets = parseJson<import("../core/types").ConversationAssetIndex>(await this.options.filesystem.readText(`${base}/assets.json`));
+      const assets = parseJson<ConversationAssetIndex>(await this.options.filesystem.readText(`${base}/assets.json`));
       if (!assets || !Array.isArray(assets.assets) || assets.status !== marker.assetStatus) return false;
       if ((await assetReferenceFindings(evidence.detail, assets, conversation.conversationId, this.options.includeAssets === false)).length) return false;
       if (this.options.includeAssets !== false && !await verifyPhysicalAssetRecords(this.options.filesystem, assets.assets)) return false;
@@ -356,11 +370,12 @@ export class ChatGptCaptureEngine {
         && existing.schemaVersion === 1
         && existing.provider === "chatgpt-web"
         && existing.projectId === project.projectId
-        && existing.projectRawHash === project.rawHash;
-      if (validSource
-        && existing.status === expectedStatus
+        && existing.projectRawHash === project.rawHash
         && existingAssets !== undefined
         && await sha256Hex(existingAssets) === existing.assetsHash
+        && parsed && Array.isArray(parsed.assets) && parsed.status === existing.status;
+      if (validSource
+        && existing.status === expectedStatus
         && parsed && await assetManager.validProjectCapture(project, parsed, expectedStatus)) {
         assetCount += parsed.assets.length;
         continue;
