@@ -259,6 +259,12 @@ async function runInventory(): Promise<void> {
       log.textContent = "Enabled listing chains ended normally. This is not proof of a stable/exhaustive provider snapshot; counts are hints. Confirmation precedes body capture.";
       confirmInventoryButton.disabled = false;
     }
+    const comparisons = [...inventories.values()].flatMap(inventory => inventory.discovery?.comparison ?? []);
+    if (comparisons.length) {
+      const added = comparisons.reduce((sum, c) => sum + c.newlyObserved, 0);
+      const absent = comparisons.reduce((sum, c) => sum + c.noLongerObserved, 0);
+      inventorySummary.textContent += ` Across ${comparisons.length} rescanned workspaces, ${added} IDs were newly observed and ${absent} were no longer observed. Scopes can change. The provider snapshot remains unverified.`;
+    }
     revalidateButton.disabled = false;
   } catch (error) {
     showError(error);

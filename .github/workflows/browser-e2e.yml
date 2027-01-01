@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches:
-      - main
+      - ChatGPTExporter
 
 permissions:
   contents: read
@@ -26,3 +26,12 @@ jobs:
       # Only synthetic HTTPS fixtures; never require ChatGPT/Drive credentials.
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      - run: npm run package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: owner-exporters
+          path: |
+            dist/portable/ChatGPT-local-export.html
+            dist/releases/ChatGPTExporter-*.zip
+            !dist/releases/*-offline.zip
+          if-no-files-found: error

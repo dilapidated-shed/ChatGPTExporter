@@ -95,6 +95,13 @@ export class ChatGptInventoryEngine {
     if (previous) {
       const previousText = prettyJson(previous);
       const previousHash = await sha256Hex(previousText);
+      const previousIds = new Set(previous.conversations.map(c => c.conversationId));
+      const currentIds = new Set(inventory.conversations.map(c => c.conversationId));
+      inventory.discovery!.comparison = {
+        previousHash,
+        newlyObserved: [...currentIds].filter(id => !previousIds.has(id)).length,
+        noLongerObserved: [...previousIds].filter(id => !currentIds.has(id)).length,
+      };
       const previousPath = `source/inventory/snapshots/inventory-${previousHash}.json`;
       if (!await this.options.filesystem.exists(previousPath)) await this.options.filesystem.writeTextAtomic(previousPath, previousText);
     }

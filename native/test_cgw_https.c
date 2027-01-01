@@ -189,6 +189,67 @@ static void execute(void)
 }
 
 
+typedef struct {
+    cgw_store *store;
+    size_t accepted;
+    unsigned calls;
+} partial_write;
+
+static int refuse_second_chunk(void *context, const unsigned char *bytes, size_t count)
+{
+    partial_write *write = context;
+    if (++write->calls > 1) return 0;
+    if (!cgw_store_sink(write->store, bytes, count)) return 0;
+    write->accepted = count;
+    return 1;
+}
+
+static void late_refusal(void)
+{
+    char root[] = "/tmp/cgw-late-write-XXXXXX";
+    check(mkdtemp(root) != NULL, "private late-refusal root");
+    cgw_fetcher *client = cgw_fetcher_open(token_provider, NULL, "account_A");
+    check(client != NULL, "late-refusal client");
+    cgw_input input = share("multi-chunk");
+    cgw_fetch_options options = {0};
+    cgw_fetch_observation observed = {0};
+    char name[512];
+    /* Repeat with the previous complete object present. */
+    for (int prior = 0; prior <= 1; ++prior) {
+        cgw_store *store = cgw_store_open(root);
+        check(store && cgw_store_begin(store) == CGW_STORE_OK, "new attempt");
+        partial_write first = { .store = store };
+        check(cgw_fetcher_execute(client, &input, options, refuse_second_chunk,
+                                  &first, &observed) == CGW_FETCH_SINK_REJECTED,
+              "late failure propagates");
+        check(first.calls == 2 && first.accepted > 0 && first.accepted < 65547,
+              "one real response prefix was accepted");
+        cgw_store_abort(store);
+        cgw_store_receipt receipt;
+        check(cgw_store_commit(store, &receipt) == CGW_STORE_INVALID_STATE
+              && !receipt.bytes && !receipt.sha256[0], "no prefix receipt");
+        cgw_store_close(store);
+
+        store = cgw_store_open(root);
+        check(store && cgw_store_begin(store) == CGW_STORE_OK, "fresh stage after reopen");
+        check(cgw_fetcher_execute(client, &input, options, cgw_store_sink,
+                                  store, &observed) == CGW_FETCH_OK, "full retry");
+        check(cgw_store_commit(store, &receipt) == CGW_STORE_OK
+              && receipt.bytes == 65547 && receipt.already_present == prior
+              && !strcmp(receipt.sha256, "521af24a0cdfb480f069ebcc28af7ad1c7d144d8c34088c151da185a19c3c38b"),
+              "receipt names only the complete response");
+        cgw_store_close(store);
+        check(snprintf(name, sizeof(name), "%s/objects/%s", root, receipt.sha256)
+              < (int)sizeof(name), "complete path bound");
+    }
+    cgw_fetcher_close(client);
+    check(unlink(name) == 0, "remove complete response");
+    snprintf(name, sizeof(name), "%s/objects", root);
+    check(rmdir(name) == 0, "no prefix object after either attempt");
+    snprintf(name, sizeof(name), "%s/.staging", root);
+    check(rmdir(name) == 0 && rmdir(root) == 0, "no stage or extra completion marker");
+}
+
 static void durable_https_archive(void)
 {
     char root[] = "/tmp/cgw-https-objects-XXXXXX";
@@ -251,6 +312,7 @@ int main(void)
     preflight();
     execute();
     durable_https_archive();
+    late_refusal();
     printf("PASS %u fixed-origin TLS HTTP controls (fixture credentials only)\n",
            assertions);
     return 0;

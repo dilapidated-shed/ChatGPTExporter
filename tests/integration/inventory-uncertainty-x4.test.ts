@@ -172,3 +172,44 @@ describe("X4 count hints and honest coverage", () => {
     expect(audit.inventoryDiscovery.providerSnapshot).toBe("unverified");
   });
 });
+
+describe("successive offset observations", () => {
+  it.each([true, false])("keeps a stable snapshot unverified when a replacement persists: %s", async persists => {
+    const fs = new MemoryArchiveFileSystem();
+    const ids = ["a", "b", "c"];
+    const scan = () => engine(fs, op => {
+      if (op.operation !== "conversation_page") throw new Error("unexpected");
+      const offset = op.parameters.offset;
+      const answer = listing(ids.slice(offset, offset + 2), 3);
+      // Change an already returned ID. The next page has the expected count and no duplicates.
+      if (!offset) ids[0] = "replacement";
+      else if (!persists) ids[0] = "a";
+      return answer;
+    }).run();
+    const first = await scan();
+    expect(first.conversations.map(c => c.conversationId)).toEqual(["a", "b", "c"]);
+    expect(first.discovery).toEqual({ traversalComplete: true, providerSnapshot: "unverified", offsetInstability: false });
+    const second = await scan();
+    const delta = persists ? 1 : 0;
+    expect(second.discovery).toMatchObject({
+      traversalComplete: true, providerSnapshot: "unverified", offsetInstability: false,
+      comparison: { newlyObserved: delta, noLongerObserved: delta },
+    });
+    expect(second.absentConversations?.map(c => c.conversationId)).toEqual(persists ? ["a"] : []);
+    expect(second.conversations.map(c => c.conversationId)).toEqual(persists ? ["b", "c", "replacement"] : ["a", "b", "c"]);
+    expect((await validateInventoryEvidence(fs, second)).errors).toEqual([]);
+    const report = await auditArchive({ filesystem: fs, extensionVersion: "synthetic" });
+    expect(report.inventoryDiscovery).toEqual(second.discovery);
+    expect(await fs.readText("reports/validation.md")).toContain(`**${delta}** IDs were newly observed`);
+    const third = await scan();
+    expect(third.discovery?.comparison).toMatchObject({ newlyObserved: 0, noLongerObserved: 0 });
+    expect(third.discovery?.providerSnapshot).toBe("unverified");
+    expect(third.absentConversations).toEqual(second.absentConversations);
+    third.discovery!.comparison!.newlyObserved = 1;
+    expect((await validateInventoryEvidence(fs, third)).errors).toContain("inventory comparison differs from recorded observations");
+    third.discovery!.comparison!.newlyObserved = 0;
+    const path = `source/inventory/snapshots/inventory-${third.discovery!.comparison!.previousHash}.json`;
+    await fs.writeTextAtomic(path, "{}");
+    expect((await validateInventoryEvidence(fs, third)).errors).toContain("invalid previous inventory for comparison");
+  });
+});

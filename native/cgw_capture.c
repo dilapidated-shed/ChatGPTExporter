@@ -646,9 +646,21 @@ cgw_capture_result cgw_capture_with_transport(const char *root, const char *work
                             bounds, report);
 }
 
-cgw_capture_result cgw_capture_revalidate(const char *root, const char *workspace,
-                                         cgw_capture_bounds bounds,
-                                         cgw_capture_report *report)
+/* Keep the shared capture lock through the last byte. Pin each verified raw
+ * digest before calling the sink and hash each object again as it is read. */
+static int export_json(capture_state *s, char (*hashes)[65], cgw_chunk_fn sink, void *context)
+{
+    if (!sink(context, (const unsigned char *)"[", 1)) return reason(s, "export_write_failed");
+    for (unsigned i = 0; i < s->count; ++i) {
+        if (!read_object(s, hashes[i])) return 0;
+        if ((i && !sink(context, (const unsigned char *)",", 1))
+            || !sink(context, s->response, s->used)) return reason(s, "export_write_failed");
+    }
+    return sink(context, (const unsigned char *)"]", 1) || reason(s, "export_write_failed");
+}
+
+static cgw_capture_result revalidate(const char *root, const char *workspace,
+    cgw_capture_bounds bounds, cgw_chunk_fn sink, void *context, cgw_capture_report *report)
 {
     if (!report) return CGW_CAPTURE_REFUSED;
     memset(report, 0, sizeof(*report)); report->result = CGW_CAPTURE_REFUSED;
@@ -695,12 +707,19 @@ cgw_capture_result cgw_capture_revalidate(const char *root, const char *workspac
     if (ok) ok = inventory(&s, again, &count, identity, 0);
     if (ok && (count != s.count || strcmp(identity, report->inventory_sha256))) ok = reason(&s, "inventory_drift_across_verification_pass");
     free(again);
+    char (*hashes)[65] = ok && sink && s.count ? calloc(s.count, sizeof(*hashes)) : NULL;
+    if (ok && sink && s.count && !hashes) ok = reason(&s, "export_resources_unavailable");
     for (unsigned i = 0; ok && i < s.count; ++i) {
         char hash[65];
         if (load_marker(&s, &s.ids[i], hash) != 1 || !read_object(&s, hash) || !graph(&s, s.ids[i].id)) ok = reason(&s, "disk_graph_or_marker_invalid");
-        else ++report->completed;
+        else {
+            if (hashes) memcpy(hashes[i], hash, sizeof(hash));
+            ++report->completed;
+        }
     }
     if (ok) ok = canonical_index(&s, 0);
+    if (ok && sink) ok = export_json(&s, hashes, sink, context);
+    free(hashes);
     if (ok) report->result = CGW_CAPTURE_COMPLETE;
 done:
     free(s.response); free(s.ids); free(s.replay);
@@ -708,4 +727,24 @@ done:
     if (s.lock >= 0) close(s.lock);
     if (s.root >= 0) close(s.root);
     return report->result;
+}
+
+cgw_capture_result cgw_capture_revalidate(const char *root, const char *workspace,
+    cgw_capture_bounds bounds, cgw_capture_report *report)
+{
+    return revalidate(root, workspace, bounds, NULL, NULL, report);
+}
+
+cgw_capture_result cgw_capture_export_json(const char *root, const char *workspace,
+    cgw_capture_bounds bounds, cgw_chunk_fn sink, void *context, cgw_capture_report *report)
+{
+    if (!sink) {
+        if (report) {
+            memset(report, 0, sizeof(*report));
+            report->result = CGW_CAPTURE_REFUSED;
+            (void)snprintf(report->reason, sizeof(report->reason), "export_sink_required");
+        }
+        return CGW_CAPTURE_REFUSED;
+    }
+    return revalidate(root, workspace, bounds, sink, context, report);
 }

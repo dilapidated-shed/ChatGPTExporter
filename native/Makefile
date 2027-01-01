@@ -1,6 +1,13 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -pedantic
 
+# The loopback fixtures share port 18443 and build/fixture-cert.pem.
+# Keep unrelated builds parallel, but never run two test servers together.
+loopback_checks := $(filter check-https check-store-android check-capture check-capture-mutants,$(MAKECMDGOALS))
+ifneq ($(word 2,$(loopback_checks)),)
+.NOTPARALLEL:
+endif
+
 .PHONY: check check-webview clean
 build/test_cgw_web: cgw_web.c cgw_web.h test_cgw_web.c
 	mkdir -p build
@@ -34,7 +41,7 @@ check-https: build/test_cgw_https
 .PHONY: check-store
 build/test_cgw_object_store: cgw_object_store.c cgw_object_store.h cgw_sha256.c cgw_sha256.h test_cgw_object_store.c
 	mkdir -p build
-	$(CC) $(CFLAGS) -o $@ cgw_object_store.c cgw_sha256.c test_cgw_object_store.c -lcrypto
+	$(CC) $(CFLAGS) -Wl,--wrap=fsync -o $@ cgw_object_store.c cgw_sha256.c test_cgw_object_store.c
 
 check-store: build/test_cgw_object_store
 	./build/test_cgw_object_store
@@ -42,7 +49,7 @@ check-store: build/test_cgw_object_store
 .PHONY: check-store-android
 build/test_cgw_store_rename: cgw_object_store.c cgw_object_store.h cgw_sha256.c cgw_sha256.h test_cgw_object_store.c
 	mkdir -p build
-	$(CC) $(CFLAGS) -DCGW_TEST_RENAME_PUBLICATION -o $@ cgw_object_store.c cgw_sha256.c test_cgw_object_store.c
+	$(CC) $(CFLAGS) -DCGW_TEST_RENAME_PUBLICATION -Wl,--wrap=fsync -o $@ cgw_object_store.c cgw_sha256.c test_cgw_object_store.c
 check-store-android: build/test_cgw_store_rename build/test_cgw_capture_rename
 	./build/test_cgw_store_rename
 	./build/test_cgw_capture_rename

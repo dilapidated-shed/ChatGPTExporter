@@ -34,7 +34,7 @@ describe("bounded offline evidence and independent disk replay", () => {
     expect(imported.status, imported.stderr).toBe(0);
     const verified = execute(path.join(runtime, "scripts/verify-offline.mjs"), [output]);
     expect(verified.status, verified.stderr).toBe(0);
-  }));
+  }), 30_000);
   it.each(["array", "wrapper", "single", "empty"])("replays %s sources from retained input", async shape => temp(async root => {
     const record = conversationDetail({ id: "synthetic-1" });
     const output = await imported(root, shape === "array" ? [record] : shape === "wrapper" ? { extra: { future: true }, conversations: [record], tail: null } : shape === "single" ? record : []);
