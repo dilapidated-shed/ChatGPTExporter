@@ -60,6 +60,22 @@ npm run build
 
 Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `dist/extension`. Click the extension icon to open its dashboard.
 
+## Native Android candidate
+
+Choose a workspace after signing in, then use **Capture / resume**. The native
+worker saves main and archived conversation graphs privately. You can pause,
+cancel, resume, validate saved files, or read saved conversations offline.
+**Save last captured workspace as JSON** revalidates the archive and asks the
+Android document picker for a destination. The saved `conversations.json`
+contains the original graphs. Use **Copy archive to folder** to retain the
+listings, receipts and derived views as well. Keep both forms private.
+
+The app uses direct DEX callbacks and C11. Only the first-party ChatGPT page
+handles session credentials. Project, shared and attachment capture remain
+outside the Android scope. Device sign-in, cloud synchronization and update
+compatibility require separate checks. See the
+[Android integration notes](android/CAPTURE_INTEGRATION.md).
+
 ## Export your history
 
 1. Open a normal signed-in `https://chatgpt.com/` tab.
@@ -67,7 +83,7 @@ Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and
 3. Run preflight, then choose a parent directory. Each workspace receives an isolated `ChatGPTExport-<fingerprint>` directory.
 4. Select inventory scopes, build the inventory, review its aggregate counts and termination evidence, and confirm it.
 5. Start or resume capture. You can pause before the next request, resume, cancel safely, or rerun to retry incomplete records.
-6. Review the reported terminal state and findings. The current audit can falsely report `complete` for structurally incomplete evidence; see the [2026-10-07 audit](https://github.com/dilapidated-shed/ChatGPTExporter/blob/sun/evidence-validation-resume-audit/docs/reviews/chatgpt-exporter-codebase-audit-2026-10-07.md). `conversations complete / assets partial` identifies explicit file exceptions; `incomplete` means the archive is not accepted.
+6. Review the reported terminal state and findings. The repaired audit independently validates retained raw evidence, but a local `complete` result covers only captured provider-returned conversations or current branches—not the entire provider account or all sibling versions. `conversations complete / assets partial` identifies explicit file exceptions; `incomplete` means the archive is not accepted.
 7. Read `reports/validation.md` inside each workspace archive. Use **Revalidate only** to prove local files without contacting ChatGPT.
 
 Do not run multiple exporters against the same account simultaneously. The default 250 ms delay, concurrency 1, and batch size 10 are deliberately conservative.
@@ -76,14 +92,17 @@ Do not run multiple exporters against the same account simultaneously. The defau
 
 Raw listing/detail/batch revisions are append-preserving under `source/`. Normalized JSON, Markdown, indexes, and reports are derived and rebuildable. Completion markers are written last and contain hashes of every required conversation artifact.
 
-The audited directory is directly consumable by the unified Agent Session Archive adapter; it does not need a giant synthesized `conversations.json`:
+The browser archive's advertised Agent Session Archive interface is shown below.
+Consumer compatibility remains **unqualified** in this integration: the maintained
+adapter source/runtime could not be located for an actual run. Native disk layout
+also requires consumer integration; it does not yet use the browser directory layout.
 
 ```sh
 asm web-import /private/ChatGPTExport-WORKSPACE-FINGERPRINT \
   --provider chatgpt-web --account-label personal --dry-run --json
 ```
 
-See [Architecture](docs/ARCHITECTURE.md), [web contract](docs/WEB_CONTRACT.md), [privacy model](docs/PRIVACY.md), and [troubleshooting](docs/TROUBLESHOOTING.md) for the operational details.
+See [archive contract](docs/ARCHIVE_CONTRACT.md), [Architecture](docs/ARCHITECTURE.md), [web contract](docs/WEB_CONTRACT.md), [privacy model](docs/PRIVACY.md), and [troubleshooting](docs/TROUBLESHOOTING.md) for the operational details.
 
 ## Import an existing conversation export
 

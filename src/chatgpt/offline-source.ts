@@ -1,12 +1,9 @@
-import { graphFindings } from "./capture";
-import { parseConversationDetail } from "./envelopes";
-import { normalizeConversation } from "./normalize";
+import { validateConversationEvidence } from "./evidence";
+import { normalizeConversation, NORMALIZER_VERSION } from "./normalize";
 import { renderConversationMarkdown } from "../core/markdown";
-import { offlineConversationBasePath } from "../core/paths";
+import { conversationBasePath } from "../core/paths";
 import { prettyJson } from "../core/serialization";
-import type { InventoryConversation, JsonValue, NormalizedConversation } from "../core/types";
-
-const OFFLINE_NORMALIZER_VERSION = "chatgpt-web-v2";
+import type { InventoryConversation, JsonValue } from "../core/types";
 
 /**
  * Projection of an explicitly supplied file. This is NOT a ChatGPT web capture:
@@ -44,14 +41,21 @@ export function projectOfflineConversations(value: unknown, inputSha256: string)
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(id)) {
       throw new Error("Offline conversation has an invalid identifier.");
     }
-    const directory = offlineConversationBasePath(id);
+    const directory = conversationBasePath(id);
     if (seenIds.has(id) || seenPaths.has(directory.toLowerCase())) {
       throw new Error("Offline source contains duplicate or colliding conversation IDs.");
     }
     seenIds.add(id);
     seenPaths.add(directory.toLowerCase());
 
-    const detail = validateOriginalExportGraph(source, id);
+    // Reuse the same fail-closed graph and identity validator as live archives.
+    // The single-source validator has no network effects. Plural page evidence
+    // is not silently recast as an official-export conversation.
+    // Native captures can omit conversation-level metadata. Keep the raw
+    // object untouched. Missing metadata is unknown only in the projection,
+    // and present values still pass through the normal type checks.
+    const projectionInput = { title: null, create_time: null, update_time: null, ...source };
+    const { detail } = validateConversationEvidence(projectionInput, id, "single");
     const inventory: InventoryConversation = {
       logicalKey: workspaceFingerprint + "/" + id,
       conversationId: id,
@@ -61,12 +65,9 @@ export function projectOfflineConversations(value: unknown, inputSha256: string)
       memberships: [], // No fabricated main/archive/project scope.
       listingHashes: [], // There was no ChatGPT listing request.
     };
-    const normalized: NormalizedConversation = {
-      ...normalizeConversation(detail, inventory, workspaceFingerprint),
-      normalizerVersion: OFFLINE_NORMALIZER_VERSION,
-      coverage: { messages: "returned_provider_graph", providerGraph: "unknown", versions: "unknown" },
-    };
-    if (normalized.findings.some(finding => finding.severity === "error")) {
+    const normalized = normalizeConversation(detail, inventory, workspaceFingerprint);
+    if (normalized.normalizerVersion !== NORMALIZER_VERSION
+      || normalized.findings.some(finding => finding.severity === "error")) {
       throw new Error("Source graph could not be normalized without errors.");
     }
     output.push({
@@ -78,32 +79,4 @@ export function projectOfflineConversations(value: unknown, inputSha256: string)
     });
   }
   return output.sort((left, right) => left.conversationId.localeCompare(right.conversationId));
-}
-
-// Validate the offline single-graph form. Retained pagination evidence belongs
-// to the live producer's separately verified current-branch envelope.
-function validateOriginalExportGraph(source: Record<string, unknown>, id: string) {
-  if (Object.hasOwn(source, "__pagination_evidence")) throw new Error("Invalid conversation evidence: source/evidence agreement.");
-  const aliases = [source.id, source.conversation_id].filter(value => value !== undefined);
-  if (aliases.some(value => value !== id)) throw new Error("Invalid conversation evidence: identity agreement.");
-
-  const detail = parseConversationDetail(source);
-  if (graphFindings(detail).length) throw new Error("Invalid conversation evidence: graph.");
-  const messages = new Set<string>();
-  for (const node of Object.values(detail.mapping)) {
-    if (node.message) {
-      if (messages.has(node.message.id)) throw new Error("Invalid conversation evidence: duplicate graph message.");
-      messages.add(node.message.id);
-    }
-    if (node.parent !== null && !detail.mapping[node.parent]?.children.includes(node.id)) {
-      throw new Error("Invalid conversation evidence: parent/child agreement.");
-    }
-    if (new Set(node.children).size !== node.children.length) {
-      throw new Error("Invalid conversation evidence: duplicate child.");
-    }
-    for (const child of node.children) {
-      if (detail.mapping[child]?.parent !== node.id) throw new Error("Invalid conversation evidence: child/parent agreement.");
-    }
-  }
-  return detail;
 }
