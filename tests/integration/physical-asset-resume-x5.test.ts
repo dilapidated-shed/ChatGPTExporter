@@ -64,7 +64,7 @@ async function filesystem(projects: InventoryProject[] = []) {
   return fs;
 }
 
-function provider(record = detail(), failedIds: string[] = []) {
+function provider(record = detail(), failedIds: string[] = [], documents = fileData) {
   const handles = new Map<string, string>();
   let next = 0;
   const request = vi.fn(async (op: ChatGptOperationParameters): Promise<ApiSuccessResponse> => {
@@ -73,7 +73,7 @@ function provider(record = detail(), failedIds: string[] = []) {
     else if (op.operation === "asset_open") {
       const id = op.parameters.fileId;
       if (failedIds.includes(id)) throw Object.assign(new Error("Synthetic asset unavailable"), { code: "SYNTHETIC_ASSET_FAILURE" });
-      const bytes = fileData[id];
+      const bytes = documents[id];
       if (!bytes) throw new Error("Unexpected file " + id);
       const handleId = "handle-" + ++next;
       handles.set(handleId, id);
@@ -81,7 +81,7 @@ function provider(record = detail(), failedIds: string[] = []) {
     } else if (op.operation === "asset_chunk") {
       const id = handles.get(op.parameters.handleId);
       if (!id) throw new Error("Unknown handle");
-      const bytes = fileData[id]!;
+      const bytes = documents[id]!;
       const chunk = bytes.slice(op.parameters.offset, op.parameters.offset + op.parameters.length);
       const nextOffset = op.parameters.offset + chunk.length;
       body = {
@@ -231,6 +231,98 @@ describe("X5 original D11 adversarial regression", () => {
 });
 
 describe("X5 project scope and selective asset resume", () => {
+  it("keeps a shared repair bound to the original bytes through interruption and a failed retry", async () => {
+    const scope = project();
+    // Two independent provider contexts, different names and IDs, same physical bytes.
+    // Another project file shares the name but has different bytes.
+    scope.files[0]!.originalName = scope.files[1]!.originalName;
+    scope.files[0]!.rawDescriptor = { file_id: "project-one", name: scope.files[0]!.originalName };
+    scope.files[0]!.byteSize = fileData["file-one"]!.byteLength;
+    const documents = { ...fileData, "project-one": fileData["file-one"]! };
+    const fs = await filesystem([scope]);
+    const record = detail(["file-one", "file-two"]);
+    await run(fs, provider(record, [], documents), "shared-initial");
+    const [first, unrelated] = await assets(fs);
+    const [second, sameName] = await assets(fs, true);
+    const target = physical(first!);
+    expect(physical(second!)).toBe(target);
+    expect(physical(sameName!)).not.toBe(target);
+    const originalPaths = await fs.listPaths("assets");
+    const corrupt = text("x".repeat(first!.byteSize!));
+    await fs.writeBytesAtomic(target, corrupt);
+
+    const write = fs.writeByteChunksAtomic.bind(fs);
+    const publish = fs.writeTextAtomic.bind(fs);
+    let interrupted = false;
+    fs.writeByteChunksAtomic = async (name, chunks) => {
+      if (name === target) {
+        interrupted = true;
+        throw new Error("interrupted publication");
+      }
+      return write(name, chunks);
+    };
+    fs.writeTextAtomic = async (name, value) => {
+      if (interrupted) throw new Error("archive unavailable");
+      return publish(name, value);
+    };
+    await expect(run(fs, provider(record, [], documents), "shared-interrupted")).rejects.toThrow("archive unavailable");
+    fs.writeByteChunksAtomic = write;
+    fs.writeTextAtomic = publish;
+    expect(await fs.readBytes(target)).toEqual(corrupt);
+    const audit = () => auditArchive({ filesystem: fs, extensionVersion: "synthetic" });
+    expect((await audit()).terminalState).toBe("conversations_complete_assets_partial");
+    const opened = (t: ReturnType<typeof provider>) => {
+      expect(t.request.mock.calls.filter(([op]) => !op.operation.startsWith("asset_"))).toHaveLength(0);
+      return calls(t, "asset_open").map(op => op.parameters.fileId);
+    };
+    const denied = provider(record, ["project-one", "file-one"], documents);
+    expect(await run(fs, denied, "shared-denied")).toMatchObject({ partialAssetCount: 1, partialProjectAssetCount: 1 });
+    expect(opened(denied)).toEqual(["project-one", "file-one"]);
+    expect(await audit()).toMatchObject({ terminalState: "conversations_complete_assets_partial", partialAssetReferenceCount: 2 });
+
+    const stale = text("y".repeat(first!.byteSize!));
+    const wrong = provider(record, [], { ...documents, "project-one": stale, "file-one": stale });
+    expect(await run(fs, wrong, "shared-wrong")).toMatchObject({ partialAssetCount: 1, partialProjectAssetCount: 1 });
+    expect(opened(wrong)).toEqual(["project-one", "file-one"]);
+    for (const owner of [false, true]) {
+      expect((await assets(fs, owner))[0]).toMatchObject({
+        status: "failed", relativePath: null, failure: { code: "ASSET_REPAIR_MISMATCH" },
+        repairTarget: { sha256: first!.sha256, byteSize: first!.byteSize, relativePath: first!.relativePath },
+      });
+    }
+    expect(await audit()).toMatchObject({ terminalState: "conversations_complete_assets_partial", partialAssetReferenceCount: 2 });
+    expect(await fs.listPaths("assets")).toEqual(originalPaths);
+    const restored = provider(record, [], documents);
+    expect(await run(fs, restored, "shared-restored")).toMatchObject({ partialAssetCount: 0, partialProjectAssetCount: 0 });
+    expect(opened(restored)).toEqual(["project-one"]);
+    expect(await fs.readBytes(target)).toEqual(documents["project-one"]);
+    for (const asset of [first, second, unrelated, sameName]) expect(await verifyPhysicalAsset(fs, asset!)).toBe(true);
+    expect((await audit()).terminalState).toBe("complete");
+    const disconnected = offline();
+    await run(fs, disconnected, "shared-recheck");
+    expect(disconnected.request).not.toHaveBeenCalled();
+  });
+
+  it("allows newly captured detail and project revisions to change bytes under an old filename", async () => {
+    const fs = await filesystem([project()]);
+    const record = detail(["file-one"]);
+    await run(fs, provider(record), "old-revision");
+    const [oldFile] = await assets(fs);
+    const [oldProject] = await assets(fs, true);
+    const inventory: ConversationInventory = JSON.parse((await fs.readText("inventory.json"))!);
+    inventory.conversations[0]!.listingHashes = ["new-listing"];
+    inventory.projects![0]!.rawHash = "new-project";
+    await fs.writeTextAtomic("inventory.json", prettyJson(inventory));
+    record.update_time = 1_700_000_101;
+    const documents = { ...fileData, "file-one": text("new file"), "project-one": text("new project") };
+    const result = await run(fs, provider(record, [], documents), "changed-revision");
+    expect(result).toMatchObject({ capturedCount: 1, partialAssetCount: 0, partialProjectAssetCount: 0 });
+    expect(await fs.readBytes(physical((await assets(fs))[0]!))).toEqual(documents["file-one"]);
+    expect(await fs.readBytes(physical((await assets(fs, true))[0]!))).toEqual(documents["project-one"]);
+    expect(await verifyPhysicalAsset(fs, oldFile!)).toBe(true);
+    expect(await verifyPhysicalAsset(fs, oldProject!)).toBe(true);
+  });
+
   it.each(["missing", "corrupt"])("repairs %s project bytes with correct project authorization", async fault => {
     const fs = await filesystem([project()]);
     await run(fs, provider(), "project-first-" + fault);

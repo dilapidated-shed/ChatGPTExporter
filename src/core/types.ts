@@ -224,6 +224,8 @@ export interface AssetRecord {
   adapter: string | null;
   status: AssetStatus;
   failure?: SafeFailure;
+  /** Previously captured bytes required on retry, never a current success claim. */
+  repairTarget?: { sha256: string; byteSize: number; relativePath: string };
   rawDescriptor: JsonValue;
 }
 

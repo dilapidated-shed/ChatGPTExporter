@@ -104,12 +104,16 @@ export class ChatGptAssetManager {
     }));
   }
 
+  private matchesDescriptor(descriptor: DiscoveredAsset, asset: AssetRecord): boolean {
+    return asset.logicalId === descriptor.logicalId && asset.providerId === descriptor.providerId
+      && asset.sourceMessageId === descriptor.sourceMessageId && asset.kind === descriptor.kind
+      && asset.originalName === descriptor.originalName
+      && asset.adapter === (descriptor.inlineBytes ? "inline" : "chatgpt-file-download")
+      && prettyJson(asset.rawDescriptor) === prettyJson(descriptor.rawDescriptor);
+  }
+
   private async reusableRecord(descriptor: DiscoveredAsset, asset: AssetRecord | undefined): Promise<boolean> {
-    if (!asset || asset.logicalId !== descriptor.logicalId || asset.status !== "complete"
-      || asset.providerId !== descriptor.providerId || asset.sourceMessageId !== descriptor.sourceMessageId
-      || asset.kind !== descriptor.kind || asset.originalName !== descriptor.originalName
-      || asset.adapter !== (descriptor.inlineBytes ? "inline" : "chatgpt-file-download")
-      || prettyJson(asset.rawDescriptor) !== prettyJson(descriptor.rawDescriptor)) return false;
+    if (!asset || !this.matchesDescriptor(descriptor, asset)) return false;
     if (descriptor.inlineBytes && asset.sha256 !== await sha256Hex(descriptor.inlineBytes)) return false;
     return verifyPhysicalAsset(this.options.filesystem, asset);
   }
@@ -129,24 +133,37 @@ export class ChatGptAssetManager {
       else previous.set(asset.logicalId, asset);
     }
     for (const descriptor of descriptors) {
+      let target: AssetRecord["repairTarget"];
       try {
         const stored = duplicates.has(descriptor.logicalId) ? undefined : previous.get(descriptor.logicalId);
-        if (await this.reusableRecord(descriptor, stored)) {
-          aggregateBytes += stored!.byteSize!;
+        // A different owner may already have repaired these exact bytes. Rehash
+        // them before reuse. Never infer shared identity from a filename or ID.
+        if (stored && !descriptor.inlineBytes && this.matchesDescriptor(descriptor, stored)) {
+          target = stored.status === "complete" ? objectIdentity(stored)
+            : stored.status === "failed" && stored.repairTarget ? objectIdentity(stored.repairTarget) : undefined;
+        }
+        let candidate = stored;
+        if (stored?.status === "failed" && target) {
+          const { failure, repairTarget, ...record } = stored;
+          candidate = { ...record, ...target, status: "complete" };
+        }
+        if (candidate && await this.reusableRecord(descriptor, candidate)) {
+          aggregateBytes += candidate.byteSize!;
           if (aggregateBytes > this.settings().maxConversationBytes) {
             throw new AssetCaptureError("ASSET_SCOPE_LIMIT", "Conversation or project assets exceeded the configured byte limit.");
           }
-          assets.push(stored!);
+          assets.push(candidate);
           continue;
         }
         const cacheKey = descriptor.inlineBytes
           ? null
           : `${descriptor.providerId ?? ""}\0${context.conversationId ?? ""}\0${context.projectId ?? ""}`;
         let physical = cacheKey ? this.downloaded.get(cacheKey) : undefined;
+        if (physical && target && (physical.sha256 !== target.sha256 || physical.byteSize !== target.byteSize)) physical = undefined;
         if (!physical) {
           physical = descriptor.inlineBytes
             ? await this.persistChunks(descriptor, oneChunk(descriptor.inlineBytes))
-            : await this.downloadRemote(descriptor, context);
+            : await this.downloadRemote(descriptor, context, target);
           if (cacheKey) this.downloaded.set(cacheKey, physical);
         }
         aggregateBytes += physical.byteSize;
@@ -180,6 +197,7 @@ export class ChatGptAssetManager {
           relativePath: null,
           adapter: descriptor.inlineBytes ? "inline" : "chatgpt-file-download",
           status: "failed",
+          ...(target ? { repairTarget: target } : {}),
           failure: safeFailure(error),
           rawDescriptor: descriptor.rawDescriptor,
         });
@@ -188,7 +206,7 @@ export class ChatGptAssetManager {
     return assets;
   }
 
-  private async downloadRemote(descriptor: DiscoveredAsset, context: { conversationId: string | null; projectId: string | null }) {
+  private async downloadRemote(descriptor: DiscoveredAsset, context: { conversationId: string | null; projectId: string | null }, target?: AssetRecord["repairTarget"]) {
     if (!descriptor.providerId) throw new AssetCaptureError("ASSET_PROVIDER_ID_MISSING", "Asset has no provider file identifier.");
     const response = await this.options.transport.request({
       operation: "asset_open",
@@ -207,11 +225,7 @@ export class ChatGptAssetManager {
     }
     const mediaType = optionalString(opened.mediaType) ?? descriptor.mediaType;
     try {
-      const persisted = await this.persistChunks({ ...descriptor, mediaType }, this.remoteChunks(handleId));
-      if (expectedBytes !== null && persisted.byteSize !== expectedBytes) {
-        throw new AssetCaptureError("ASSET_TOTAL_MISMATCH", "Asset byte count did not match the signed download descriptor.");
-      }
-      return persisted;
+      return await this.persistChunks({ ...descriptor, mediaType }, this.remoteChunks(handleId), expectedBytes, target);
     } finally {
       await this.close(handleId);
     }
@@ -240,7 +254,8 @@ export class ChatGptAssetManager {
     }
   }
 
-  private async persistChunks(descriptor: DiscoveredAsset, chunks: AsyncIterable<Uint8Array>) {
+  private async persistChunks(descriptor: DiscoveredAsset, chunks: AsyncIterable<Uint8Array>,
+    expectedBytes: number | null = null, target?: AssetRecord["repairTarget"]) {
     const stagingPath = `staging/assets/${crypto.randomUUID()}.part`;
     const hash = new IncrementalSha256();
     let byteSize = 0;
@@ -262,8 +277,14 @@ export class ChatGptAssetManager {
       await this.options.filesystem.writeByteChunksAtomic(stagingPath, hashing());
       const sha256 = hash.digestHex();
       const extension = extensionFromMediaType(descriptor.mediaType, prefix);
-      const finalPath = `assets/${sha256}.${extension}`;
+      const finalPath = target ? target.relativePath.slice(6) : `assets/${sha256}.${extension}`;
       if (byteSize === 0) throw new AssetCaptureError("ASSET_EMPTY", "A downloaded asset has no bytes.");
+      if (expectedBytes !== null && byteSize !== expectedBytes) {
+        throw new AssetCaptureError("ASSET_TOTAL_MISMATCH", "Asset byte count did not match the signed download descriptor.");
+      }
+      if (target && (sha256 !== target.sha256 || byteSize !== target.byteSize)) {
+        throw new AssetCaptureError("ASSET_REPAIR_MISMATCH", "Replacement does not match the previously captured attachment.");
+      }
       const present = await hashFile(this.options.filesystem, finalPath).catch(() => null);
       if (!present || present.sha256 !== sha256 || present.byteSize !== byteSize) {
         // The name is content-addressed, but an older physical file may be
@@ -334,17 +355,23 @@ export class AssetCaptureError extends Error {
  * AssetRecord.relativePath uses the archive-root ../../assets/ convention.
  * Paths other than the exact content-addressed asset store are never followed.
  */
-export async function verifyPhysicalAsset(filesystem: ArchiveFileSystem, asset: AssetRecord): Promise<boolean> {
-  if (asset.status !== "complete" || typeof asset.sha256 !== "string"
+function objectIdentity(asset: Pick<AssetRecord, "sha256" | "byteSize" | "relativePath">): AssetRecord["repairTarget"] {
+  if (typeof asset.sha256 !== "string"
     || !/^[0-9a-f]{64}$/.test(asset.sha256)
     || typeof asset.byteSize !== "number" || !Number.isSafeInteger(asset.byteSize) || asset.byteSize <= 0
-    || typeof asset.relativePath !== "string") return false;
+    || typeof asset.relativePath !== "string") return undefined;
   const path = asset.relativePath.startsWith("../../") ? asset.relativePath.slice(6) : "";
   if (!/^assets\/[0-9a-f]{64}\.[A-Za-z0-9_-]{1,12}$/.test(path)
-    || !path.startsWith(`assets/${asset.sha256}.`)) return false;
+    || !path.startsWith(`assets/${asset.sha256}.`)) return undefined;
+  return { sha256: asset.sha256, byteSize: asset.byteSize, relativePath: asset.relativePath };
+}
+
+export async function verifyPhysicalAsset(filesystem: ArchiveFileSystem, asset: AssetRecord): Promise<boolean> {
+  const target = asset.status === "complete" ? objectIdentity(asset) : undefined;
+  if (!target) return false;
   try {
-    const measured = await hashFile(filesystem, path);
-    return measured.byteSize === asset.byteSize && measured.sha256 === asset.sha256;
+    const measured = await hashFile(filesystem, target.relativePath.slice(6));
+    return measured.byteSize === target.byteSize && measured.sha256 === target.sha256;
   } catch {
     return false; // Missing/denied/short-read files are never successfully resumed.
   }
